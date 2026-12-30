@@ -180,7 +180,12 @@ function runLoonRequest(url, argument, extra) {
   var doneCalls = [];
   var logs = [];
   var sandbox = {
-    $request: { url: url, headers: (extra && extra.headers) || {}, method: 'GET' },
+    $request: {
+      url: url,
+      headers: (extra && extra.headers) || {},
+      method: (extra && extra.method) || 'GET',
+      body: extra && extra.body
+    },
     $argument: argument,
     $done: function (value) { doneCalls.push(value); },
     console: {
@@ -625,6 +630,355 @@ test('插件文件: 所有候选排序名都能被脚本识别', function () {
     candidates.forEach(function (c) {
       assert.ok(api.normalizeSortType(c), f + ' 候选未被识别: ' + c);
     });
+  });
+});
+
+test('登录态: 从请求头收集 Cookie/UA，解析 csrf，标记已看条目', function () {
+  assert.strictEqual(api.getHeader({ 'User-Agent': 'UA', 'cookie': 'a=1' }, 'user-agent'), 'UA');
+  assert.strictEqual(api.getHeader({ Cookie: ['a=1', 'b=2'] }, 'COOKIE'), 'a=1; b=2');
+  assert.strictEqual(api.getHeader(null, 'cookie'), '');
+  var cookies = api.parseCookies('DedeUserID=99; bili_jct=csrf123; SESSDATA=x%3Dy; bili_jct=dup');
+  assert.strictEqual(cookies.DedeUserID, '99');
+  assert.strictEqual(cookies.bili_jct, 'csrf123');
+  assert.strictEqual(cookies.SESSDATA, 'x%3Dy');
+
+  var store = makeMockStore({});
+  var r = runLoonRequest('https://api.bilibili.com/__watchlater_sort__', { sort: '时长' }, {
+    store: store,
+    headers: { cookie: 'DedeUserID=99; bili_jct=csrf123', 'User-Agent': 'BiliApp/9.0' }
+  });
+  assert.strictEqual(r.doneCalls.length, 1);
+  var saved = JSON.parse(store.data[api.AUTH_KEY]);
+  assert.strictEqual(saved.cookie, 'DedeUserID=99; bili_jct=csrf123');
+  assert.strictEqual(saved.ua, 'BiliApp/9.0');
+
+  // 非哔哩哔哩 UA 不覆盖已保存的 App UA
+  runLoonRequest('https://api.bilibili.com/__watchlater_sort__', { sort: '时长' }, {
+    store: store,
+    headers: { cookie: 'DedeUserID=99; bili_jct=csrf123', 'User-Agent': 'Safari/1' }
+  });
+  assert.strictEqual(JSON.parse(store.data[api.AUTH_KEY]).ua, 'BiliApp/9.0');
+
+  assert.strictEqual(api.isWatchedItem({ progress: -1 }), true);
+  assert.strictEqual(api.isWatchedItem({ progress: 0 }), false);
+  assert.strictEqual(api.isWatchedItem({}), false);
+  assert.strictEqual(api.isWatchedItem(null), false);
+});
+
+test('自动移除已看: 响应中过滤已看条目并调用 del 接口，记录历史', function () {
+  var store = makeMockStore({
+    bilibili_watchlater_auto_remove_v1: '1',
+    bilibili_watchlater_auth_v1: JSON.stringify({ cookie: 'DedeUserID=99; bili_jct=csrfA', ua: 'BiliApp/9.0' })
+  });
+  var posts = [];
+  var http = {
+    post: function (opts, cb) {
+      posts.push(opts);
+      cb(null, { status: 200 }, JSON.stringify({ code: 0, message: '0' }));
+    }
+  };
+  var body = JSON.stringify({ code: 0, data: { count: 4, list: clone(fixture) } });
+  var result = runLoon(body, 'https://api.bilibili.com/x/v2/history/toview?access_key=x', { sort: '时长' }, {
+    httpClient: http, store: store
+  });
+  assert.strictEqual(result.doneCalls.length, 1);
+  var payload = JSON.parse(result.doneCalls[0].body);
+  assert.strictEqual(order(payload.data.list), 'BV3,BV4,BV1');   // BV2(progress=-1) 被过滤
+  assert.strictEqual(posts.length, 1);
+  assert.strictEqual(posts[0].url, 'https://api.bilibili.com/x/v2/history/toview/del');
+  assert.ok(posts[0].body.indexOf('csrf=csrfA') >= 0);
+  assert.ok(posts[0].body.indexOf('bvid=BV2') >= 0);
+  var hist = JSON.parse(store.data[api.HISTORY_KEY]);
+  assert.strictEqual(hist.length, 1);
+  assert.strictEqual(hist[0].bvid, 'BV2');
+  assert.strictEqual(hist[0].reason, '自动移除已看');
+  assert.ok(result.logs.join(' ').indexOf('自动移除已看') >= 0);
+  // 完整列表被缓存（不含已移除条目）
+  var cached = JSON.parse(store.data[api.CACHE_KEY]).items;
+  assert.strictEqual(cached.length, 3);
+  assert.strictEqual(cached.filter(function (x) { return x.bvid === 'BV2'; }).length, 0);
+});
+
+test('自动移除已看: 缺少登录态时只从本次列表隐藏并提示', function () {
+  var store = makeMockStore({ bilibili_watchlater_auto_remove_v1: '1' });
+  var called = 0;
+  var http = { post: function () { called++; } };
+  var body = JSON.stringify({ code: 0, data: { count: 4, list: clone(fixture) } });
+  var result = runLoon(body, 'https://api.bilibili.com/x/v2/history/toview', { sort: '默认' }, {
+    httpClient: http, store: store
+  });
+  assert.strictEqual(result.doneCalls.length, 1);
+  assert.strictEqual(order(JSON.parse(result.doneCalls[0].body).data.list), 'BV1,BV3,BV4');
+  assert.strictEqual(called, 0);
+  assert.ok(result.logs.join(' ').indexOf('缺少登录态') >= 0);
+});
+
+function makeApiMock(opts) {
+  opts = opts || {};
+  var calls = [];
+  return {
+    calls: calls,
+    get: function (o, cb) {
+      calls.push({ method: 'GET', opts: o });
+      if (opts.get) { opts.get(o, cb); return; }
+      cb(null, { status: 200 }, JSON.stringify({ code: 0, data: { list: [], medias: [], has_more: false } }));
+    },
+    post: function (o, cb) {
+      calls.push({ method: 'POST', opts: o });
+      if (opts.post) { opts.post(o, cb); return; }
+      cb(null, { status: 200 }, JSON.stringify({ code: 0, message: '0' }));
+    }
+  };
+}
+
+function apiRequest(actionPayload, store, http, sort, headers) {
+  return runLoonRequest(api.SETTINGS_API_URI, { sort: sort || '时长↓' }, {
+    store: store, httpClient: http, method: 'POST', body: JSON.stringify(actionPayload),
+    headers: headers || { cookie: 'DedeUserID=99; bili_jct=csrf123', 'User-Agent': 'BiliApp/9.0' }
+  });
+}
+
+function apiResponse(fire) {
+  assert.strictEqual(fire.doneCalls.length, 1);
+  var resp = fire.doneCalls[0].response;
+  assert.ok(resp && /application\/json/.test(resp.headers['Content-Type']));
+  return JSON.parse(resp.body);
+}
+
+test('设置 API: state / setAutoRemove / saveTpl / history / 未知操作', function () {
+  var store = makeMockStore({ bilibili_watchlater_sort: 'duration:R' });
+  var http = makeApiMock({});
+  var r1 = apiResponse(apiRequest({ action: 'state' }, store, http));
+  assert.strictEqual(r1.ok, true);
+  assert.strictEqual(r1.sort, 'duration:R');
+  assert.strictEqual(r1.autoRemove, false);
+  assert.strictEqual(r1.hasCsrf, true);
+  assert.strictEqual(r1.exportTpl, api.DEFAULT_EXPORT_TPL);
+
+  var r2 = apiResponse(apiRequest({ action: 'setAutoRemove', value: '1' }, store, http));
+  assert.strictEqual(r2.ok, true);
+  assert.strictEqual(r2.autoRemove, true);
+  assert.strictEqual(store.data[api.AUTO_REMOVE_KEY], '1');
+  var r3 = apiResponse(apiRequest({ action: 'setAutoRemove', value: '0' }, store, http));
+  assert.strictEqual(r3.autoRemove, false);
+  assert.strictEqual(store.data[api.AUTO_REMOVE_KEY], '0');
+
+  var r4 = apiResponse(apiRequest({ action: 'saveTpl', template: 'https://x.test/${ITEM.bvid}' }, store, http));
+  assert.strictEqual(r4.ok, true);
+  assert.strictEqual(store.data[api.EXPORT_TPL_KEY], 'https://x.test/${ITEM.bvid}');
+  var r5 = apiResponse(apiRequest({ action: 'saveTpl', template: '' }, store, http));
+  assert.strictEqual(r5.template, api.DEFAULT_EXPORT_TPL);
+  var r6 = apiResponse(apiRequest({ action: 'saveTpl', template: new Array(503).join('x') }, store, http));
+  assert.strictEqual(r6.ok, false);
+  assert.ok(r6.error.indexOf('模板过长') >= 0);
+
+  // 直接向 sandbox store 写历史（Node 侧 $persistentStore 未定义，store 在 vm 沙箱里）
+  store.data[api.HISTORY_KEY] = JSON.stringify([{ key: 'bvid:BV1', bvid: 'BV1', aid: 1, title: 'A' }]);
+  var r7 = apiResponse(apiRequest({ action: 'history' }, store, http));
+  assert.strictEqual(r7.ok, true);
+  assert.strictEqual(r7.items.length, 1);
+  var r8 = apiResponse(apiRequest({ action: 'clearHistory' }, store, http));
+  assert.strictEqual(r8.ok, true);
+  assert.strictEqual(store.data[api.HISTORY_KEY], '[]');
+  var r9 = apiResponse(apiRequest({ action: 'nope' }, store, http));
+  assert.strictEqual(r9.ok, false);
+  assert.ok(r9.error.indexOf('未知操作') >= 0);
+});
+
+test('设置 API: 移除已看完 / 清空 / 手动移除 / 恢复', function () {
+  var listUrl = 'https://api.bilibili.com/x/v2/history/toview/v2/list?access_key=ak&start_key=';
+  var store = makeMockStore({ bilibili_watchlater_list_url_v1: listUrl });
+  var posts = [];
+  var api2 = makeApiMock({
+    get: function (o, cb) {
+      var list = o.url.indexOf('fav') >= 0 ? [] : [
+        { aid: 1, bvid: 'BV1', title: 'A', progress: -1 },
+        { aid: 2, bvid: 'BV2', title: 'B', progress: 5 }
+      ];
+      cb(null, { status: 200 }, JSON.stringify({ code: 0, data: { has_more: false, list: list } }));
+    },
+    post: function (o, cb) {
+      posts.push(o);
+      if (o.url.indexOf('/add') >= 0 && o.body.indexOf('bvid=BVF') >= 0) {
+        cb(null, { status: 200 }, JSON.stringify({ code: -400, message: '请求错误' }));
+        return;
+      }
+      cb(null, { status: 200 }, JSON.stringify({ code: 0, message: '0' }));
+    }
+  });
+
+  // 移除已看完：del {viewed:true}
+  var r1 = apiResponse(apiRequest({ action: 'removeWatched' }, store, api2));
+  assert.strictEqual(r1.ok, true);
+  assert.strictEqual(r1.removed, 1);
+  var delCall = posts.filter(function (p) { return p.url.indexOf('/del') >= 0; })[0];
+  assert.ok(delCall && delCall.body.indexOf('csrf=csrf123') >= 0 && delCall.body.indexOf('viewed=true') >= 0);
+  var hist = JSON.parse(store.data[api.HISTORY_KEY]);
+  assert.strictEqual(hist[0].bvid, 'BV1');
+  assert.strictEqual(hist[0].reason, '移除已看完');
+
+  // 清空稍后再看
+  var r2 = apiResponse(apiRequest({ action: 'clearAll' }, store, api2));
+  assert.strictEqual(r2.ok, true);
+  assert.strictEqual(r2.removed, 2);
+  var clearCall = posts.filter(function (p) { return p.url.indexOf('/clear') >= 0; })[0];
+  assert.ok(clearCall && clearCall.body.indexOf('csrf=csrf123') >= 0);
+  assert.strictEqual(JSON.parse(store.data[api.CACHE_KEY]).items.length, 0);
+  var hist2 = JSON.parse(store.data[api.HISTORY_KEY]);
+  assert.strictEqual(hist2.length, 2);   // BV1 去重后与 BV2 一起记录
+  assert.ok(hist2.every(function (h) { return h.reason === '清空稍后再看'; }));
+
+  // 手动移除 aid=2
+  var r3 = apiResponse(apiRequest({ action: 'remove', aids: [2] }, store, api2));
+  assert.strictEqual(r3.ok, true);
+  assert.strictEqual(r3.removed, 1);
+  assert.strictEqual(r3.failed, 0);
+  var hist3 = JSON.parse(store.data[api.HISTORY_KEY]);
+  assert.strictEqual(hist3[0].bvid, 'BV2');
+  assert.strictEqual(hist3[0].reason, '手动移除');
+  // 给失败恢复目标 BVF 也补一条历史记录
+  hist3.push({ key: 'bvid:BVF', bvid: 'BVF', aid: 99, title: 'F' });
+  store.data[api.HISTORY_KEY] = JSON.stringify(hist3);
+
+  // 恢复：BV1 成功、BVF 失败，成功的从历史里移除
+  var r4 = apiResponse(apiRequest({
+    action: 'restore',
+    items: [{ key: 'bvid:BV1', bvid: 'BV1' }, { key: 'bvid:BVF', bvid: 'BVF' }]
+  }, store, api2));
+  assert.strictEqual(r4.ok, true);
+  assert.strictEqual(r4.restored, 1);
+  assert.strictEqual(r4.failed, 1);
+  var hist4 = JSON.parse(store.data[api.HISTORY_KEY]);
+  assert.strictEqual(hist4.filter(function (h) { return h.bvid === 'BV1'; }).length, 0);
+  assert.strictEqual(hist4.filter(function (h) { return h.bvid === 'BVF'; }).length, 1);
+});
+
+test('设置 API: 导出（拉取列表/失败回退缓存）、收藏夹、批量添加', function () {
+  var listUrl = 'https://api.bilibili.com/x/v2/history/toview/v2/list?access_key=ak&start_key=';
+  var store = makeMockStore({ bilibili_watchlater_list_url_v1: listUrl });
+  var mock = makeApiMock({
+    get: function (o, cb) {
+      if (o.url.indexOf('folder/created/list-all') >= 0) {
+        cb(null, { status: 200 }, JSON.stringify({ code: 0, data: { list: [
+          { id: 123, title: '收藏夹A', media_count: 2 }
+        ] } }));
+        return;
+      }
+      if (o.url.indexOf('fav/resource/list') >= 0) {
+        var pn = /pn=(\d+)/.exec(o.url)[1];
+        cb(null, { status: 200 }, JSON.stringify({ code: 0, data: {
+          medias: pn === '1' ? [{ aid: 1, bvid: 'BV1', title: 'T1', upper: { name: 'UP1' } }] : [],
+          has_more: pn === '1'
+        } }));
+        return;
+      }
+      if (o.url.indexOf('toview/v2/list') >= 0) {
+        var list = o.url.indexOf('start_key=k2') >= 0
+          ? [{ aid: 3, bvid: 'BV3', title: 'C', duration: 50, progress: 1 }]
+          : [{ aid: 1, bvid: 'BV1', title: 'A', duration: 500, progress: 1 }];
+        var more = o.url.indexOf('start_key=k2') < 0;
+        cb(null, { status: 200 }, JSON.stringify({ code: 0, data: {
+          has_more: more, next_key: more ? 'k2' : '', list: list
+        } }));
+        return;
+      }
+      cb(null, { status: 200 }, JSON.stringify({ code: 0, data: {} }));
+    }
+  });
+
+  // 导出：自动翻页并按当前排序（时长↓）返回精简列表
+  var r1 = apiResponse(apiRequest({ action: 'export' }, store, mock));
+  assert.strictEqual(r1.ok, true);
+  assert.strictEqual(r1.items.length, 2);
+  assert.strictEqual(r1.items[0].bvid, 'BV1');
+  assert.strictEqual(r1.items[1].bvid, 'BV3');
+  assert.strictEqual(r1.template, api.DEFAULT_EXPORT_TPL);
+  assert.strictEqual(JSON.parse(store.data[api.CACHE_KEY]).items.length, 2);
+
+  // 收藏夹列表：up_mid 取自 DedeUserID
+  var r2 = apiResponse(apiRequest({ action: 'favFolders' }, store, mock));
+  assert.strictEqual(r2.ok, true);
+  assert.strictEqual(r2.folders[0].id, 123);
+  assert.strictEqual(r2.folders[0].title, '收藏夹A');
+  var foldersCall = mock.calls.filter(function (c) { return c.opts.url.indexOf('folder/created') >= 0; })[0];
+  assert.ok(foldersCall.opts.url.indexOf('up_mid=99') >= 0);
+
+  // 收藏夹视频分页
+  var r3 = apiResponse(apiRequest({ action: 'favItems', mediaId: 123 }, store, mock));
+  assert.strictEqual(r3.ok, true);
+  assert.strictEqual(r3.partial, undefined);
+  assert.strictEqual(r3.items.length, 1);
+  assert.strictEqual(r3.items[0].bvid, 'BV1');
+  assert.strictEqual(r3.items[0].ownerName, 'UP1');
+
+  // 批量添加（无 setTimeout 时同步顺序执行；bvid 优先，aid 兜底）
+  var r4 = apiResponse(apiRequest({ action: 'add', items: [{ bvid: 'BV1' }, { aid: 9 }] }, store, mock));
+  assert.strictEqual(r4.ok, true);
+  assert.strictEqual(r4.added, 2);
+  assert.strictEqual(r4.failed, 0);
+  var adds = mock.calls.filter(function (c) { return c.method === 'POST' && c.opts.url.indexOf('/toview/add') >= 0; });
+  assert.strictEqual(adds.length, 2);
+  assert.ok(adds[0].opts.body.indexOf('bvid=BV1') >= 0);
+  assert.ok(adds[1].opts.body.indexOf('aid=9') >= 0);
+  assert.ok(adds[0].opts.body.indexOf('csrf=csrf123') >= 0);
+
+  // 导出接口失败时回退到本地缓存
+  var store2 = makeMockStore({
+    bilibili_watchlater_cache_v1: JSON.stringify({ at: 1, items: [{ bvid: 'BV9', title: '缓存' }] })
+  });
+  var failHttp = makeApiMock({ get: function (o, cb) { cb('network fail'); } });
+  var r5 = apiResponse(apiRequest({ action: 'export' }, store2, failHttp));
+  assert.strictEqual(r5.ok, true);
+  assert.strictEqual(r5.fromCache, true);
+  assert.strictEqual(r5.items[0].bvid, 'BV9');
+});
+
+test('设置 API: 缺少登录态时返回明确错误', function () {
+  var store = makeMockStore({ bilibili_watchlater_list_url_v1: 'https://api.bilibili.com/x/v2/history/toview/v2/list?access_key=ak' });
+  var http = makeApiMock({});
+  ['removeWatched', 'clearAll', 'restore', 'add'].forEach(function (action) {
+    var payload = { action: action };
+    if (action === 'restore') payload.items = [{ bvid: 'BV1', key: 'bvid:BV1' }];
+    if (action === 'add') payload.items = [{ bvid: 'BV1' }];
+    var r = apiResponse(apiRequest(payload, store, http, '时长↓', { 'User-Agent': 'BiliApp/9.0' }));
+    assert.strictEqual(r.ok, false, action);
+    assert.ok(r.error.indexOf('缺少登录态') >= 0, action);
+  });
+  var r2 = apiResponse(apiRequest({ action: 'state' }, store, http, '时长↓', { 'User-Agent': 'BiliApp/9.0' }));
+  assert.strictEqual(r2.hasAuth, false);
+  assert.strictEqual(r2.hasCsrf, false);
+});
+
+test('插件文件: 设置页 request 规则覆盖设置页与本地 API，且带 requires_body', function () {
+  var lpx = fs.readFileSync(path.join(__dirname, '..', 'BilibiliWatchlaterSort.lpx'), 'utf8');
+  var line = lpx.split(/\r?\n/).filter(function (l) {
+    return l.indexOf('request if ${url} ~=') === 0 && l.indexOf('__watchlater_sort__') >= 0;
+  })[0] || '';
+  var m = line.match(/\$\{url\} ~= \/(.+?)\/i then script/);
+  assert.ok(m, '缺少设置页 request 规则');
+  var re = new RegExp(m[1], 'i');
+  [
+    'https://api.bilibili.com/__watchlater_sort__',
+    'https://api.bilibili.com/__watchlater_sort__?sort=duration%3AR',
+    'https://api.bilibili.com/__watchlater_sort__/',
+    'https://api.bilibili.com/__watchlater_sort__/api',
+    'https://api.bilibili.com/__watchlater_sort__/api?x=1'
+  ].forEach(function (u) { assert.ok(re.test(u), u); });
+  assert.ok(!re.test('https://api.bilibili.com/__watchlater_sort__x'));
+  assert.ok(!re.test('https://api.bilibili.com/__watchlater_sort__/apix'));
+  assert.ok(line.indexOf('requires_body=true') >= 0, '设置/API 规则需要读取 POST body');
+});
+
+test('设置页 HTML: 内嵌脚本语法可解析，包含 5 个功能入口', function () {
+  var html = api.buildSettingsHtml('duration:R', '跟随插件参数（可在 Loon 插件设置里修改）');
+  var scripts = html.match(/<script>([\s\S]*?)<\/script>/g) || [];
+  assert.ok(scripts.length >= 1);
+  scripts.forEach(function (s) {
+    var code = s.replace(/^<script>/, '').replace(/<\/script>$/, '');
+    new vm.Script(code);
+  });
+  ['管理', '导出', '批量添加', '移除记录', 'removeWatched', 'clearAll', 'favFolders', 'favItems', 'restore'].forEach(function (k) {
+    assert.ok(html.indexOf(k) >= 0, k);
   });
 });
 
