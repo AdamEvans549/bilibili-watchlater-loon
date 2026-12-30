@@ -705,8 +705,8 @@
   }
 
   function buildEntryTitle(sortType) {
-    var label = SORT_LABEL[sortType] || SORT_LABEL[DEFAULT_SORT];
-    return '稍后再看排序 · ' + label;
+    // 固定入口名，不随当前排序方式变化
+    return '稍后再看设置';
   }
 
   function buildSections(sortType) {
@@ -740,7 +740,7 @@
   /**
    * 处理「我的」页接口响应：
    * 1) 复刻“去广告”插件 mine jq 的清理逻辑（绕过它后页面观感保持不变）；
-   * 2) 重建 sections_v2，并在“更多服务”首位插入“稍后再看排序 · 当前方式”入口。
+   * 2) 重建 sections_v2，并在“更多服务”首位插入“稍后再看设置”入口。
    */
   function applyMinePayload(payload, sortArg) {
     if (!payload || typeof payload !== 'object') {
@@ -1059,9 +1059,18 @@
       var h = '';
       for (var i = 0; i < state.historyItems.length; i++) {
         var it = state.historyItems[i];
-        h += '<div class="item"><span class="ititle">' + esc(it.title) + '</span><span class="isub">' +
-          fmtStamp(it.removedAt) + (it.reason ? ' · ' + esc(it.reason) : '') + '</span>' +
-          '<button class="btn2 tiny" data-restore="' + i + '">恢复</button></div>';
+        var title = it.title || it.bvid || ('av' + (it.aid === undefined || it.aid === null ? '' : it.aid));
+        var jump = '';
+        if (it.bvid) jump = 'bilibili://video/' + encodeURIComponent(it.bvid);
+        else if (it.aid !== undefined && it.aid !== null && it.aid !== '') jump = 'bilibili://video/av' + encodeURIComponent(String(it.aid));
+        h += '<div class="item hist-item"><div class="hist-main">' +
+          (jump ? '<a class="ititle hist-title" href="' + esc(jump) + '" title="点击跳转到视频">' + esc(title) + '</a>'
+                : '<span class="ititle">' + esc(title) + '</span>') +
+          '<span class="isub">' + fmtStamp(it.removedAt) + (it.reason ? ' · ' + esc(it.reason) : '') + '</span>' +
+          '</div><div class="hist-actions">' +
+          (jump ? '<a class="btn2 tiny hist-jump" href="' + esc(jump) + '">看视频</a>' : '') +
+          '<button class="btn2 tiny" data-restore="' + i + '">加回稍后再看</button>' +
+          '</div></div>';
       }
       box.innerHTML = h;
     }
@@ -1073,10 +1082,10 @@
     }
     function restoreItems(items) {
       if (!items.length) return;
-      msg('msg-history', '正在恢复 ' + items.length + ' 条…', false);
+      msg('msg-history', '正在加回稍后再看 ' + items.length + ' 条…', false);
       api('restore', { items: items }, function (err, j) {
-        if (err || !j || !j.ok) { msg('msg-history', (j && j.error) || err || '恢复失败', true); return; }
-        msg('msg-history', '已恢复 ' + j.restored + ' 条' + (j.failed ? '，失败 ' + j.failed + ' 条' : ''), !!j.failed);
+        if (err || !j || !j.ok) { msg('msg-history', (j && j.error) || err || '加回失败', true); return; }
+        msg('msg-history', '已加回稍后再看 ' + j.restored + ' 条' + (j.failed ? '，失败 ' + j.failed + ' 条' : ''), !!j.failed);
         loadHistory();
       });
     }
@@ -1093,8 +1102,8 @@
         var it = state.historyItems[i];
         items.push({ key: it.key, bvid: it.bvid, aid: it.aid, title: it.title });
       }
-      if (!items.length) { msg('msg-history', '没有可恢复的记录', true); return; }
-      if (confirm('确定恢复全部 ' + items.length + ' 条？')) restoreItems(items);
+      if (!items.length) { msg('msg-history', '没有可加回的记录', true); return; }
+      if (confirm('确定把全部 ' + items.length + ' 条加回稍后再看？')) restoreItems(items);
     });
     $('btn-clear-history').addEventListener('click', function () {
       if (!confirm('确定清空移除记录？（不会影响稍后再看列表）')) return;
@@ -1111,7 +1120,7 @@
   function buildSettingsHtml(effectiveSort, sourceLabel) {
     var html = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
       '<meta name="viewport" content="width=device-width,initial-scale=1">' +
-      '<title>稍后再看排序</title><style>' +
+      '<title>稍后再看设置</title><style>' +
       'body{font-family:-apple-system,"PingFang SC",sans-serif;background:#f6f7f9;color:#18191c;margin:0;padding:14px 14px 40px;}' +
       'h1{font-size:22px;margin:6px 0 4px;}p.lead{color:#61666d;font-size:13px;line-height:1.6;margin:4px 0 0;}' +
       '.now{background:#fff;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:14px;line-height:1.7;}' +
@@ -1143,7 +1152,13 @@
       '.item input{margin:0;flex:0 0 auto;}' +
       '.ititle{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
       '.isub{color:#9499a0;font-size:11px;flex:0 0 auto;max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
-      '</style></head><body><h1>稍后再看排序</h1>' +
+      '.hist-item{flex-direction:column;align-items:stretch;gap:6px;}' +
+      '.hist-main{display:flex;align-items:center;gap:8px;min-width:0;}' +
+      '.hist-actions{display:flex;align-items:center;justify-content:flex-end;gap:8px;}' +
+      '.hist-actions .btn2.tiny{margin-left:0;}' +
+      '.hist-title{color:#008ac5;text-decoration:none;}' +
+      'a.btn2{text-decoration:none;display:inline-flex;align-items:center;}' +
+      '</style></head><body><h1>稍后再看设置</h1>' +
       '<p class="lead">排序立即生效；管理、导出、批量添加与移除记录都在这里操作。</p>' +
       '<div class="now">当前生效：<b>' + htmlEscape(SORT_LABEL[effectiveSort] || effectiveSort) + '</b>' +
       '<br><span class="src">来源：' + htmlEscape(sourceLabel) + '</span></div>' +
@@ -1200,7 +1215,7 @@
       '<div class="card"><div class="rowline"><b>移除记录</b><span id="count-history" class="sub"></span></div>' +
       '<div id="msg-history" class="msg"></div>' +
       '<div id="history-box" class="items"><div class="sub">切到本页自动加载…</div></div>' +
-      '<div class="btns"><button id="btn-restore-all" class="btn2">全部恢复</button>' +
+      '<div class="btns"><button id="btn-restore-all" class="btn2">全部加回稍后再看</button>' +
       '<button id="btn-clear-history" class="btn2 danger">清空记录</button></div></div></div>' +
       '<script>(' + settingsPageClient.toString() + ')();</script></body></html>';
     return html;
