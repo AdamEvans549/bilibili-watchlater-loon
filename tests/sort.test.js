@@ -430,7 +430,7 @@ test('插件文件: 新旧两版 URL 正则都覆盖 App 列表接口', function
   assert.ok(!new RegExp(legacyMatch[1]).test('https://api.bilibili.com/x/v2/history/toview/v2/list/del'), 'legacy 不应命中 /del');
 });
 
-test('我的页入口: sections_v2 注入“稍后再看排序”到更多服务首位，并复刻去广告清理', function () {
+test('我的页入口: sections_v2 注入固定名“稍后再看设置”到更多服务首位，并复刻去广告清理', function () {
   var payload = {
     code: 0,
     data: {
@@ -457,7 +457,7 @@ test('我的页入口: sections_v2 注入“稍后再看排序”到更多服务
   var more = sections[2];
   assert.strictEqual(more.title, '更多服务');
   assert.strictEqual(more.items[0].id, 2831);
-  assert.strictEqual(more.items[0].title, '稍后再看排序 · 时长↓');
+  assert.strictEqual(more.items[0].title, '稍后再看设置');
   assert.strictEqual(more.items[0].uri, 'https://api.bilibili.com/__watchlater_sort__');
   assert.strictEqual(more.items[1].id, 407);
   assert.strictEqual(more.items[2].id, 410);
@@ -465,7 +465,7 @@ test('我的页入口: sections_v2 注入“稍后再看排序”到更多服务
   assert.strictEqual(sections[0].items[3].id, 2830);
   // 不污染默认常量（再次生成应干净）
   var fresh = api.buildSections('默认');
-  assert.strictEqual(fresh[2].items[0].title, '稍后再看排序 · 默认');
+  assert.strictEqual(fresh[2].items[0].title, '稍后再看设置');
   assert.strictEqual(fresh[2].items.length, 3);
   assert.strictEqual(api.DEFAULT_SECTIONS[2].items.length, 2);
 });
@@ -484,7 +484,7 @@ test('Loon 运行时: 我的页响应（mine 与 %6dine 变体）都注入入口
     assert.strictEqual(result.doneCalls.length, 1);
     var payload = JSON.parse(result.doneCalls[0].body);
     var more = payload.data.sections_v2[2];
-    assert.strictEqual(more.items[0].title, '稍后再看排序 · 发布↓');
+    assert.strictEqual(more.items[0].title, '稍后再看设置');
     assert.strictEqual(more.items[0].uri, 'https://api.bilibili.com/__watchlater_sort__');
     assert.ok(result.logs.join(' ').indexOf('我的页入口已注入') >= 0);
   });
@@ -505,11 +505,11 @@ test('设置优先级: persistentStore 覆盖插件参数', function () {
   var result2 = runLoon(body, 'https://api.bilibili.com/x/v2/history/toview', { sort: '标题' }, { store: badStore });
   assert.strictEqual(order(JSON.parse(result2.doneCalls[0].body).data.list), expected['vTitle']);
 
-  // 我的页标题跟随持久化设置
+  // 我的页入口标题固定，不随持久化设置变化
   var mineBody = JSON.stringify({ code: 0, data: { sections_v2: [] } });
   var mine = runLoon(mineBody, 'https://app.bilibili.com/x/v2/account/%6dine?x=1', { sort: '标题' }, { store: store });
   var payload = JSON.parse(mine.doneCalls[0].body);
-  assert.strictEqual(payload.data.sections_v2[2].items[0].title, '稍后再看排序 · 时长↓');
+  assert.strictEqual(payload.data.sections_v2[2].items[0].title, '稍后再看设置');
 });
 
 test('设置页: request script 返回本地 HTML，选择/重置写入 persistentStore', function () {
@@ -520,7 +520,7 @@ test('设置页: request script 返回本地 HTML，选择/重置写入 persiste
   assert.ok(resp, '应返回 response 对象');
   assert.strictEqual(resp.status, 200);
   assert.ok(/text\/html/.test(resp.headers['Content-Type']));
-  assert.ok(resp.body.indexOf('稍后再看排序') >= 0);
+  assert.ok(resp.body.indexOf('稍后再看设置') >= 0);
   assert.ok(resp.body.indexOf('时长↓') >= 0);
   assert.ok(resp.body.indexOf('class="btn on"') >= 0, '当前排序应高亮');
   assert.ok(resp.body.indexOf('?sort=duration%3AR') >= 0);
@@ -586,7 +586,7 @@ test('我的页 request script: 自行拉取原始 mine 并本地响应（注入
   var payload = JSON.parse(resp.body);
   assert.strictEqual(payload.code, 0);
   assert.strictEqual(payload.data.sections_v2.length, 3);
-  assert.strictEqual(payload.data.sections_v2[2].items[0].title, '稍后再看排序 · 时长↓');
+  assert.strictEqual(payload.data.sections_v2[2].items[0].title, '稍后再看设置');
   assert.strictEqual(payload.data.sections_v2[2].items[0].uri, api.SETTINGS_URI);
   assert.strictEqual(payload.data.sections_v2[2].items[0].id, 2831);
   assert.strictEqual(payload.data.answer, undefined);
@@ -977,7 +977,8 @@ test('设置页 HTML: 内嵌脚本语法可解析，包含 5 个功能入口', f
     var code = s.replace(/^<script>/, '').replace(/<\/script>$/, '');
     new vm.Script(code);
   });
-  ['管理', '导出', '批量添加', '移除记录', 'removeWatched', 'clearAll', 'favFolders', 'favItems', 'restore'].forEach(function (k) {
+  ['管理', '导出', '批量添加', '移除记录', 'removeWatched', 'clearAll', 'favFolders', 'favItems', 'restore',
+    '加回稍后再看', 'bilibili://video/', '看视频', '全部加回稍后再看'].forEach(function (k) {
     assert.ok(html.indexOf(k) >= 0, k);
   });
 });
