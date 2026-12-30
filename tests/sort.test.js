@@ -785,6 +785,35 @@ test('设置 API: state / setAutoRemove / saveTpl / history / 未知操作', fun
   assert.ok(r9.error.indexOf('未知操作') >= 0);
 });
 
+test('设置 API: delHistory 单条删除移除记录（不需要网络）', function () {
+  var store = makeMockStore({});
+  store.data[api.HISTORY_KEY] = JSON.stringify([
+    { key: 'bvid:BV1', bvid: 'BV1', aid: 1, title: 'A' },
+    { key: 'bvid:BV2', bvid: 'BV2', aid: 2, title: 'B' },
+    { key: 'bvid:BV3', bvid: 'BV3', aid: 3, title: 'C' }
+  ]);
+  // 不传 httpClient：白名单应放行 delHistory
+  var r1 = apiResponse(apiRequest({ action: 'delHistory', key: 'bvid:BV2' }, store, null));
+  assert.strictEqual(r1.ok, true);
+  var left = JSON.parse(store.data[api.HISTORY_KEY]);
+  assert.strictEqual(left.length, 2);
+  assert.strictEqual(left[0].bvid, 'BV1');
+  assert.strictEqual(left[1].bvid, 'BV3');
+
+  // 缺 key 时用 bvid 兜底；再删一条
+  var r2 = apiResponse(apiRequest({ action: 'delHistory', bvid: 'BV1' }, store, null));
+  assert.strictEqual(r2.ok, true);
+  left = JSON.parse(store.data[api.HISTORY_KEY]);
+  assert.strictEqual(left.length, 1);
+  assert.strictEqual(left[0].bvid, 'BV3');
+
+  // 缺少任何标识时报错且不改动记录
+  var r3 = apiResponse(apiRequest({ action: 'delHistory' }, store, null));
+  assert.strictEqual(r3.ok, false);
+  assert.ok(r3.error.indexOf('缺少记录标识') >= 0);
+  assert.strictEqual(JSON.parse(store.data[api.HISTORY_KEY]).length, 1);
+});
+
 test('设置 API: 移除已看完 / 清空 / 手动移除 / 恢复', function () {
   var listUrl = 'https://api.bilibili.com/x/v2/history/toview/v2/list?access_key=ak&start_key=';
   var store = makeMockStore({ bilibili_watchlater_list_url_v1: listUrl });
@@ -978,7 +1007,7 @@ test('设置页 HTML: 内嵌脚本语法可解析，包含 5 个功能入口', f
     new vm.Script(code);
   });
   ['管理', '导出', '批量添加', '移除记录', 'removeWatched', 'clearAll', 'favFolders', 'favItems', 'restore',
-    '加回稍后再看', 'bilibili://video/', '看视频', '全部加回稍后再看'].forEach(function (k) {
+    '加回稍后再看', 'bilibili://video/', '看视频', '全部加回稍后再看', 'data-del', 'delHistory', '>删除<'].forEach(function (k) {
     assert.ok(html.indexOf(k) >= 0, k);
   });
 });
