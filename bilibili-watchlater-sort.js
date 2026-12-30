@@ -1070,6 +1070,7 @@
           '</div><div class="hist-actions">' +
           (jump ? '<a class="btn2 tiny hist-jump" href="' + esc(jump) + '">看视频</a>' : '') +
           '<button class="btn2 tiny" data-restore="' + i + '">加回稍后再看</button>' +
+          '<button class="btn2 tiny danger" data-del="' + i + '">删除</button>' +
           '</div></div>';
       }
       box.innerHTML = h;
@@ -1091,9 +1092,22 @@
     }
     $('history-box').addEventListener('click', function (e) {
       var t = e.target;
-      if (t && t.getAttribute && t.getAttribute('data-restore') !== null) {
+      if (!t || !t.getAttribute) return;
+      if (t.getAttribute('data-restore') !== null) {
         var it = state.historyItems[Number(t.getAttribute('data-restore'))];
         if (it) restoreItems([{ key: it.key, bvid: it.bvid, aid: it.aid, title: it.title }]);
+        return;
+      }
+      if (t.getAttribute('data-del') !== null) {
+        var di = Number(t.getAttribute('data-del'));
+        var dit = state.historyItems[di];
+        if (!dit) return;
+        if (!confirm('确定删除这条移除记录？（不会影响稍后再看列表）')) return;
+        api('delHistory', { key: dit.key }, function (err, j) {
+          if (err || !j || !j.ok) { msg('msg-history', (j && j.error) || err || '删除失败', true); return; }
+          loadHistory();
+          msg('msg-history', '已删除该条记录', false);
+        });
       }
     });
     $('btn-restore-all').addEventListener('click', function () {
@@ -1242,7 +1256,7 @@
     var finished = false;
     function finish(obj) { if (finished) return; finished = true; sendSettingsJson(done, obj); }
     function fail(text) { finish({ ok: false, error: text }); }
-    if (!http && action !== 'state' && action !== 'history' && action !== 'clearHistory' && action !== 'setAutoRemove' && action !== 'saveTpl') {
+    if (!http && action !== 'state' && action !== 'history' && action !== 'delHistory' && action !== 'clearHistory' && action !== 'setAutoRemove' && action !== 'saveTpl') {
       fail('网络组件不可用');
       return;
     }
@@ -1332,6 +1346,13 @@
     }
     if (action === 'history') {
       finish({ ok: true, items: loadHistory() });
+      return;
+    }
+    if (action === 'delHistory') {
+      var hkey = payload.key ? String(payload.key) : itemKey(payload);
+      if (!hkey) { fail('缺少记录标识'); return; }
+      removeHistoryKey(hkey);
+      finish({ ok: true });
       return;
     }
     if (action === 'clearHistory') {
