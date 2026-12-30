@@ -1,0 +1,33 @@
+#!name = B站稍后再看排序
+#!desc = 对 Bilibili 稍后再看列表按原版油猴脚本 (BilibiliWatchlaterPlus) 的规则排序：时长 / 发布 / 进度 / UP主 / 标题，以及添加顺序倒序；并可在 App 的「我的」页添加排序设置入口（更多服务 → 稍后再看排序）。仅修改本机收到的列表响应，不修改服务器数据。
+#!author = AdamEvans
+#!homepage = https://github.com/AdamEvans549/bilibili-watchlater-loon
+#!date = 2026-12-30
+#!system = iOS,iPadOS
+#!loon_version = 3.5.1(983)
+#!tag = B站,工具
+#!type = normal
+
+# 适用于 Loon 3.5.1 (983) 及以上（新版 Script / Rewrite 语法）。
+# 排序脚本由 Loon 从 HTTPS 地址下载执行；如需自托管，把下方 script(...) 中的 URL
+# 替换成自己上传的 bilibili-watchlater-sort.js 地址即可（保持内容一致）。
+#
+# 内嵌入口原理（与“哔哩哔哩去广告”插件的“我的”页 jq 改写兼容）：
+#   去广告插件用 Response Body Rewrite 重写 app.bilibili.com/x/v2/account/mine 的
+#   sections_v2；Loon 规定 Response Body Rewrite 命中时 Response Script 不执行，
+#   而且它的 jq 会覆盖 sections_v2。所以这里改为在 Request 阶段用脚本自行向上游拉取
+#   原始 mine 数据，复刻去广告插件的清理逻辑、重建 sections_v2 并插入
+#   “稍后再看排序 · 当前方式”入口，直接作为本地响应返回给 App（不再进入 response 阶段）。
+# 排序设置页同样由 request script 本地响应，不访问网络；排序选择保存在本机持久化存储，
+# 优先级：设置页选择 > 插件参数 sort > 默认（添加顺序）。
+
+[Argument]
+sort = select,"默认","默认↓","时长","时长↓","发布","发布↓","进度","进度↓","UP主","UP主↓","标题","标题↓",type=string,tag=排序方式,desc=与原版一致的排序规则：默认=添加顺序，↓=倒序；可在 App「我的」页的“稍后再看排序”入口里临时切换（优先于这里）。修改后重新进入或刷新稍后再看列表生效
+
+[Script]
+request if ${url} ~= /^https?:\/\/api\.bilibili\.com\/__watchlater_sort__\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="稍后再看排序设置", timeout=20
+request if ${url} ~= /^https?:\/\/app\.bilibili\.com\/x\/v2\/account\/(?:mine|%6dine)\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="我的页排序入口", timeout=20
+response if ${url} ~= /^https?:\/\/(?:api|app)\.bilibili\.com\/x\/v2\/history\/toview(?:\/web|\/v2\/list)?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="B站稍后再看排序", timeout=20, requires_body=true
+
+[Mitm]
+hostname = api.bilibili.com,app.bilibili.com

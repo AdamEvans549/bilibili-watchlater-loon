@@ -1,0 +1,128 @@
+# B站稍后再看排序（Loon 插件）
+
+GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
+
+把油猴脚本 [BilibiliWatchlaterPlus](https://gitee.com/liangjiancang/userscript/tree/master/script/BilibiliWatchlaterPlus)（原脚本 `source/BilibiliWatchlaterPlus.user.js`，LGPL-3.0）的核心**视频排序**功能移植为 Loon 响应脚本插件。
+
+原理：Loon 通过 MITM 读取 B 站稍后再看列表接口的响应 JSON，按所选规则重排 `data.list` 后交还给 App / 网页，只影响本机显示顺序，不改动 B 站服务器数据。对 App 的分页接口 `/toview/v2/list`，排序方式不是「默认」时脚本会用同一登录态在后台自动拉完后续分页，合并全部条目后**整体排序**并一次性返回（`has_more=false`）；拉取失败则自动回退为只排当前页。
+
+另外，新版插件会在 B 站 App「我的」页 →「更多服务」首位加入 **稍后再看排序 · 当前排序方式** 入口；点开是由脚本本地响应的排序设置页，可直接切换 12 种排序或恢复跟随插件参数，选择保存在 Loon 本机持久化存储中。
+
+## 文件清单
+
+| 文件 | 说明 |
+| --- | --- |
+| `BilibiliWatchlaterSort.lpx` | 主插件，适用于 Loon 3.5.1 (983) 及以上（新版 Script 语法） |
+| `BilibiliWatchlaterSort-legacy.plugin` | 旧版语法插件，适用于 Loon 3.5.1 (982) 及以下 |
+| `bilibili-watchlater-sort.js` | 排序脚本，两版插件共用 |
+| `tests/sort.test.js` | 本地 Node 测试（模拟 Loon 运行时） |
+| `source/` | 从 Gitee 下载的原油猴脚本与说明，仅供参考，不需要导入 Loon |
+
+## 安装步骤（iOS Loon）
+
+1. **放好排序脚本**
+   - 把 `bilibili-watchlater-sort.js` 放进 Loon 的脚本目录：在「文件」App 的 iCloud 云盘 → `Loon` → `Script`（先在 Loon 中开启 iCloud 同步后该目录才会出现），文件名保持不变；
+   - 或者把脚本上传到任意 HTTPS 地址，并把插件中的 `script("bilibili-watchlater-sort.js", ...)`（新版）/ `script-path=bilibili-watchlater-sort.js`（旧版）替换成该 URL。
+   - 仓库里两版插件默认指向 GitHub 上的脚本：`https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js`。如果当前网络无法访问 GitHub，可把插件里的 URL 换成 jsDelivr 镜像 `https://cdn.jsdelivr.net/gh/AdamEvans549/bilibili-watchlater-loon@main/bilibili-watchlater-sort.js`，或把脚本放到任意 HTTPS 地址后替换 URL。
+2. **导入插件**（二选一）
+   - Loon **3.5.1 (983) 及以上**：导入 `BilibiliWatchlaterSort.lpx`；
+   - Loon **3.5.1 (982) 及以下**：导入 `BilibiliWatchlaterSort-legacy.plugin`。
+   - 在线导入（推荐）：在 Loon「配置 → 插件 → 右上角 + → 从 URL 导入」填入 `https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/BilibiliWatchlaterSort.lpx`（旧版 Loon 用 `BilibiliWatchlaterSort-legacy.plugin`）；无法直连 GitHub 时可用 jsDelivr 镜像 `https://cdn.jsdelivr.net/gh/AdamEvans549/bilibili-watchlater-loon@main/BilibiliWatchlaterSort.lpx`，或把仓库里的插件文件下载/传到 iPhone 后用「从文件导入」。
+   - 导入后确认插件处于启用状态（插件会把 `api.bilibili.com`、`app.bilibili.com` 合并进 MITM hostname）。
+3. **开启 MITM 并信任证书**：Loon 需开启 VPN/代理与 MITM；首次使用按提示安装并信任 Loon 根证书（系统「关于本机 → 证书信任设置」中打开）。
+4. **选择排序方式**（任选其一）：
+   - App 内入口（新版插件）：B 站 App →「我的」→「更多服务」→ **稍后再看排序 · 当前方式** → 在设置页点选排序；入口标题会显示当前生效的排序；
+   - Loon → 配置 → 插件 → **B站稍后再看排序** → 参数 → **排序方式**。
+   - 优先级：设置页选择（存于本机持久化存储）> 插件参数 `sort` > 默认（添加顺序）；设置页里点「恢复跟随插件参数」可清除本机选择。修改后重新进入或刷新稍后再看列表即生效。
+
+> 直接通过 Loon MCP 安装到设备时，Loon 只写设备副本、不写 iCloud。建议把 `BilibiliWatchlaterSort.lpx` 用「文件」App 另存到 iCloud 云盘/Loon/Plugins/ 以便以后同步和更新。
+
+> 启用脚本的请求需要 MITM：如果系统未信任 Loon 根证书或未开启 MITM，响应脚本不会被调用。
+
+### 「我的」页内嵌入口的兼容说明
+
+- 新版插件用 **request script** 拦截 `app.bilibili.com/x/v2/account/mine`：脚本先用 `$httpClient` 向 B 站拉取原始响应，按「哔哩哔哩去广告」插件 mine jq 的同一套清理逻辑处理（删除 `answer`/`live_tip`/`vip_section*`/`modular_vip_section`、置 `vip_type=2`、补全会员状态、重建 4 个入口 + 推荐服务 + 更多服务 3 段 `sections_v2`），再在「更多服务」首位插入排序入口，最后以本地响应返回给 App。
+- 之所以不用 Response Script 直接改 mine 响应：去广告插件用 Response Body Rewrite 重写 mine 的 `sections_v2`，Loon 规定 Response Body Rewrite 命中时 Response Script 不执行，且其 jq 会覆盖 `sections_v2`。改为 request 阶段本地响应后不进入 response 阶段，不会被覆盖，也无需改写 URL。
+- 如果拉取原始响应失败（网络错误/非 JSON/code≠0），脚本会 `$done({})` 原样放行，App 会按原逻辑加载页面（只是没有排序入口，不影响使用）并输出日志。
+- 设置页由 request script 本地响应 `https://api.bilibili.com/__watchlater_sort__`，不访问网络；排序入口图标沿用「稍后再看」的图标，id 为 2831。
+- 该功能需要新版插件（Loon 3.5.1 (983) 及以上）；旧版 legacy 插件仍只有排序、没有内嵌入口。
+
+## 排序方式
+
+与原油猴脚本的 `Enums.sortType` 一一对应（`↓` 即脚本里的 `:R` 倒序后缀）：
+
+| 显示名 | 内部键 | 规则 |
+| --- | --- | --- |
+| 默认 | `serial` | 接口返回的原始顺序（添加顺序） |
+| 默认↓ | `serial:R` | 原始顺序倒序 |
+| 时长 | `duration` | 视频时长（秒）短 → 长 |
+| 时长↓ | `duration:R` | 视频时长（秒）长 → 短 |
+| 发布 | `pubtime` | 投稿时间（`pubdate`）旧 → 新 |
+| 发布↓ | `pubtime:R` | 投稿时间新 → 旧 |
+| 进度 | `progress` | 观看进度升序，规则见下 |
+| 进度↓ | `progress:R` | 观看进度降序 |
+| UP主 | `uploader` | 按 UP 主名称（`owner.name`）`localeCompare` 排序 |
+| UP主↓ | `uploader:R` | 按 UP 主名称倒序 |
+| 标题 | `vTitle` | 按标题（`title`）`localeCompare` 排序 |
+| 标题↓ | `vTitle:R` | 按标题倒序 |
+
+排序细节（与原油猴脚本 `list` 页一致）：
+
+- **进度**：`p = progress < 0 ? duration : progress`；若 `videos > 1 && p > 0` 则取 `duration`，即「已看完」按全片算、多 P 且已看过的按全片算，其余按 `progress`。缺省 `progress` 按 0。
+- 数值排序中 `duration`/`pubdate` 缺失按 0 处理；字符串排序缺失按空串处理。
+- 比较值相等时保持原有相对顺序（稳定排序）；倒序只翻转比较结果，相等项仍保持原序。
+- 字符串比较用 `localeCompare`（iOS 上跟随系统区域设置，中文环境下与网页端一致）。
+
+## 覆盖的接口
+
+只匹配稍后再看**列表**接口（`/add`、`/del`、`/clear` 等不会被处理）：
+
+- `GET https://api.bilibili.com/x/v2/history/toview`（App / 旧版网页，返回完整列表）
+- `GET https://app.bilibili.com/x/v2/history/toview`
+- `GET https://api.bilibili.com/x/v2/history/toview/web`（新版网页，分页）
+- `GET https://api.bilibili.com/x/v2/history/toview/v2/list`（新版 App「稍后再看」接口，分页，每页约 50 条）
+
+脚本只处理返回 JSON（且包含 `data.list`）的响应；若某个网页接口实际返回 HTML 页面则原样放行。
+
+`$argument` 读取插件参数 `sort`（对象、`sort=xxx` 字符串、JSON 字符串或裸排序名均可）；无法识别的排序名回退到「默认」，并在 Loon 日志输出提示。
+
+## 验证是否生效
+
+1. 在 B 站 App（或网页）打开「稍后再看」并下拉刷新，列表顺序应按所选方式变化（例如选「时长↓」后最长的视频在最上面）。
+2. 打开 Loon → 日志，搜索 `[B站稍后再看排序]`，命中时会看到类似：
+   `[B站稍后再看排序] 时长↓ (duration:R)，已合并 5 个后续分页共 298 条并整体重排`
+   （若后台翻页失败，会看到 `全量拉取失败（…），仅排序当前页 N 条`）
+3. 未改选「默认」等顺序未变化的场景，脚本原样放行，不产生日志。
+4. 我的页入口验证：打开 B 站 App「我的」页，在「更多服务」第一行应看到 `稍后再看排序 · <当前排序名>`（默认安装后为插件参数，例如「时长↓」）；点击应打开本地设置页，当前项高亮，点选其它排序后返回我的页刷新，标题随之变化；进入稍后再看列表即按新排序显示。
+
+## 限制与注意
+
+- 只重排手机端当前拿到的列表：不改变服务器顺序，也不影响其它设备；`serial`（默认）的「添加顺序」就是接口返回顺序。
+- App 分页接口 `/toview/v2/list`（每页约 50 条）：选非「默认」排序时，首次请求会额外发起若干次后台翻页请求（实测 298 条约需 5 次补充请求，受插件 `timeout=20` 秒限制），合并去重（按 `bvid`/`aid`）后整体排序；返回后 `has_more=false`、`next_key` 为空。条目超过安全上限（20 页 / 2000 条）或任一分页失败会回退为只排当前页，宁可不全也不丢条目。
+- 网页分页接口 `/toview/web`（每页通常 20 条）未做后台拉全量，仍只排当前页。
+- 「默认」（`serial`）直接放行，不触发后台翻页；「默认↓」「时长…」等所有其他排序都会拉全量。
+- 网页接口的条目可能没有 `pubdate`，选「发布/发布↓」时会全部按 0 处理导致看似无效，此时请改用旧接口或其它排序键。
+- 油猴脚本里的「固定（fixed）」依赖网页 DOM 与持久化存储，Loon 层只改接口 JSON、不改界面，因此未迁移；本插件只保留排序功能。
+- 如果刷新列表后日志里始终没有命中记录，请依次确认：插件已启用、MITM 已开启且根证书已信任、该 B 站客户端确实请求了上述接口（非列表接口或其它私有接口不会命中）。
+- 越狱/巨魔等非标准环境未测试；已在真机 iOS Loon 3.5.5 (1037) + B站 App（iPhone）实测：抓包确认 `api.bilibili.com/x/v2/history/toview/v2/list` 的响应被改写，`responseBodyModified=true`，选择「时长↓」后返回列表中 50 条视频的 `duration` 严格降序（30418, 5405, 3383, 3284, …）。
+- 我的页入口依赖插件在请求阶段自己拉取原始 `account/mine` 数据并返回本地响应：如果同一请求被其它插件的 request script 先截获、去广告插件更新了 mine 清理逻辑、或 B 站 App 改变「我的」页接口结构，入口可能需要同步调整；如果原始响应拉取失败会回退为原页面（无入口）。实测 Loon 3.5.5 (1037) + 已启用的「哔哩哔哩去广告」插件下，入口正常显示在「更多服务」首位并可打开设置页。
+
+## 本地测试
+
+任意 Node.js（18+ 即可）在项目目录运行：
+
+```bash
+node tests/sort.test.js
+```
+
+覆盖：显示名/内部键归一、`$argument` 各种格式解析、URL 匹配、12 种排序结果、缺失字段容错、错误码/非 JSON/未知排序名安全放行、用 `vm` 模拟 Loon 运行时验证改写 body 与单次 `$done` 调用、网页 `/toview/web` 与 App `/toview/v2/list` 分页接口重排并保留分页字段、查询串解析与翻页 URL 构造、首次请求自动拉齐所有分页合并去重后整体排序、翻页失败回退当前页、后续分页/默认排序/非 App 接口不触发翻页、新旧插件文件 URL 正则覆盖 App 接口、候选排序名识别、我的页 `sections_v2` 注入与去广告清理复刻、我的页 response 变体注入、持久化排序优先级、设置页本地 HTML 与写入/重置、我的页 request script 拉取原始响应并本地返回（含失败/非 JSON/报错/无客户端时原样放行）。共 24 项，全部通过。
+
+## 参考
+
+- 原油猴脚本：<https://gitee.com/liangjiancang/userscript/tree/master/script/BilibiliWatchlaterPlus>（LGPL-3.0）
+- Loon 插件文档：<https://nsloon.app/docs/Plugin/>
+- Loon Script 文档：<https://nsloon.app/docs/Script/>
+
+## 许可
+
+本项目沿用原脚本的 LGPL-3.0 许可；原脚本及说明见 `source/` 目录（来源：<https://gitee.com/liangjiancang/userscript/tree/master/script/BilibiliWatchlaterPlus>）。
