@@ -100,6 +100,8 @@
   var SORT_STORE_KEY = 'bilibili_watchlater_sort';
   var SETTINGS_URI = 'https://api.bilibili.com/__watchlater_sort__';
   var SETTINGS_URL_RE = /^https?:\/\/api\.bilibili\.com\/__watchlater_sort__\/?(?:\?.*)?$/i;
+  var SETTINGS_API_URI = 'https://api.bilibili.com/__watchlater_sort__/api';
+  var SETTINGS_API_URL_RE = /^https?:\/\/api\.bilibili\.com\/__watchlater_sort__\/api\/?(?:\?.*)?$/i;
   // 我的页接口：原路径 mine 会被“去广告”插件的 Response Rewrite 命中并禁用 Response Script，
   // 因此在 [Rewrite] 里把 mine 改成等价的 %6dine 以绕过它（我们脚本里复刻了它的清理逻辑）。
   var MINE_URL_RE = /^https?:\/\/app\.bilibili\.com\/x\/v2\/account\/(?:mine|%6dine|\.\/mine|\/\/mine)\/?(?:\?.*)?$/i;
@@ -307,23 +309,31 @@
 
   // ===== 设置持久化 =====
 
-  function readStoredSort() {
+  function storeRead(key) {
     try {
       if (typeof $persistentStore !== 'undefined' && $persistentStore && typeof $persistentStore.read === 'function') {
-        var v = $persistentStore.read(SORT_STORE_KEY);
+        var v = $persistentStore.read(key);
         if (v !== null && v !== undefined) return String(v);
       }
     } catch (e) { /* 忽略存储异常 */ }
     return null;
   }
 
-  function writeStoredSort(value) {
+  function storeWrite(key, value) {
     try {
       if (typeof $persistentStore !== 'undefined' && $persistentStore && typeof $persistentStore.write === 'function') {
-        return !!$persistentStore.write(value == null ? '' : String(value), SORT_STORE_KEY);
+        return !!$persistentStore.write(value == null ? '' : String(value), key);
       }
     } catch (e) { /* 忽略存储异常 */ }
     return false;
+  }
+
+  function readStoredSort() {
+    return storeRead(SORT_STORE_KEY);
+  }
+
+  function writeStoredSort(value) {
+    return storeWrite(SORT_STORE_KEY, value == null ? '' : String(value));
   }
 
   /**
@@ -342,6 +352,344 @@
     return { sortType: DEFAULT_SORT, source: 'default' };
   }
 
+  // ===== 增强功能：自动移除已看 / 移除记录 / 导出 / 批量添加 =====
+  var AUTH_KEY = 'bilibili_watchlater_auth_v1';
+  var LIST_URL_KEY = 'bilibili_watchlater_list_url_v1';
+  var CACHE_KEY = 'bilibili_watchlater_cache_v1';
+  var HISTORY_KEY = 'bilibili_watchlater_history_v1';
+  var AUTO_REMOVE_KEY = 'bilibili_watchlater_auto_remove_v1';
+  var EXPORT_TPL_KEY = 'bilibili_watchlater_export_tpl_v1';
+  var HISTORY_LIMIT = 300;
+  var DEFAULT_EXPORT_TPL = 'https://www.bilibili.com/video/${ITEM.bvid}';
+  var TOVIEW_DEL_URL = 'https://api.bilibili.com/x/v2/history/toview/del';
+  var TOVIEW_ADD_URL = 'https://api.bilibili.com/x/v2/history/toview/add';
+  var TOVIEW_CLEAR_URL = 'https://api.bilibili.com/x/v2/history/toview/clear';
+  var FAV_FOLDERS_URL = 'https://api.bilibili.com/x/v3/fav/folder/created/list-all';
+  var FAV_RESOURCE_URL = 'https://api.bilibili.com/x/v3/fav/resource/list';
+  var WEB_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
+
+  function getHeader(headers, name) {
+    if (!headers || typeof headers !== 'object') return '';
+    var target = String(name).toLowerCase();
+    for (var k in headers) {
+      if (hasOwn(headers, k) && String(k).toLowerCase() === target) {
+        var v = headers[k];
+        if (Array.isArray(v)) v = v.join('; ');
+        return v == null ? '' : String(v);
+      }
+    }
+    return '';
+  }
+
+  function parseCookies(cookie) {
+    var out = {};
+    if (typeof cookie !== 'string' || !cookie) return out;
+    var parts = cookie.split(';');
+    for (var i = 0; i < parts.length; i++) {
+      var p = parts[i];
+      var eq = p.indexOf('=');
+      if (eq <= 0) continue;
+      var k = p.slice(0, eq).replace(/^\s+|\s+$/g, '');
+      var v = p.slice(eq + 1).replace(/^\s+|\s+$/g, '');
+      if (k && !hasOwn(out, k)) out[k] = v;
+    }
+    return out;
+  }
+
+  function loadAuth() {
+    var out = { cookie: '', ua: '', csrf: '' };
+    var raw = storeRead(AUTH_KEY);
+    if (raw) {
+      if (raw.charAt(0) === '{') {
+        try {
+          var obj = JSON.parse(raw);
+          if (obj && typeof obj === 'object') {
+            out.cookie = String(obj.cookie || '');
+            out.ua = String(obj.ua || '');
+          }
+        } catch (e) { /* 旧格式按 Cookie 原文处理 */ }
+      }
+      if (!out.cookie && raw.charAt(0) !== '{') out.cookie = raw;
+    }
+    var cookies = parseCookies(out.cookie);
+    out.csrf = cookies.bili_jct || '';
+    return out;
+  }
+
+  /** 从经过 Loon 的请求里收集登录态（Cookie / UA），供管理页调用 B 站接口使用 */
+  function rememberAuthFromRequest(request) {
+    if (!request || typeof request !== 'object') return;
+    var cookie = getHeader(request.headers, 'cookie');
+    var ua = getHeader(request.headers, 'user-agent');
+    if (!cookie && !ua) return;
+    var auth = loadAuth();
+    var dirty = false;
+    if (cookie && cookie !== auth.cookie) { auth.cookie = cookie; dirty = true; }
+    if (ua && /bili/i.test(ua) && ua !== auth.ua) { auth.ua = ua; dirty = true; }
+    if (dirty) storeWrite(AUTH_KEY, JSON.stringify({ cookie: auth.cookie || '', ua: auth.ua || '' }));
+  }
+
+  function authHeaders(auth, appStyle) {
+    var h = {
+      'User-Agent': (auth && auth.ua) || (appStyle ? DEFAULT_APP_UA : WEB_UA),
+      'Referer': 'https://www.bilibili.com/'
+    };
+    if (appStyle) h['app-key'] = 'iphone';
+    else h['Origin'] = 'https://www.bilibili.com';
+    if (auth && auth.cookie) h['Cookie'] = auth.cookie;
+    return h;
+  }
+
+  function encodeForm(params) {
+    var parts = [];
+    if (!params || typeof params !== 'object') return '';
+    for (var k in params) {
+      if (!hasOwn(params, k) || params[k] === undefined || params[k] === null) continue;
+      parts.push(encodeURIComponent(k) + '=' + encodeURIComponent(String(params[k])));
+    }
+    return parts.join('&');
+  }
+
+  function parseJsonSafe(body) {
+    if (body && typeof body === 'object') return body;
+    if (typeof body !== 'string' || !body) return null;
+    try { return JSON.parse(body); } catch (e) { return null; }
+  }
+
+  function apiCodeError(json) {
+    if (!json || typeof json !== 'object') return '无响应';
+    if (Number(json.code) === 0) return null;
+    return (json.message || json.msg || '接口返回异常') + '（code=' + json.code + '）';
+  }
+
+  /** 调用 B 站接口（GET 或表单 POST）；callback(err, json) */
+  function apiCall(http, method, url, auth, params, cb) {
+    if (!http) { cb('网络组件不可用'); return; }
+    var m = method === 'POST' ? 'post' : 'get';
+    if (typeof http[m] !== 'function') { cb('网络组件不支持 ' + m); return; }
+    var headers = authHeaders(auth, false);
+    var opts = { url: url, headers: headers };
+    if (m === 'post') {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded';
+      opts.body = encodeForm(params || {});
+    }
+    try {
+      http[m](opts, function (err, resp, body) {
+        if (err) { cb(String(err)); return; }
+        var status = resp && (resp.status !== undefined ? resp.status : resp.statusCode);
+        if (status !== undefined && status !== null && Number(status) !== 200) { cb('HTTP ' + status); return; }
+        var json = parseJsonSafe(body);
+        if (!json || typeof json !== 'object') { cb('接口返回不是 JSON'); return; }
+        cb(null, json);
+      });
+    } catch (e) {
+      cb(String(e && e.message ? e.message : e));
+    }
+  }
+
+  function toSummary(item) {
+    var it = item && typeof item === 'object' ? item : {};
+    var ownerName = it.owner && typeof it.owner === 'object' ? (it.owner.name || '')
+      : (it.ownerName || (typeof it.owner === 'string' ? it.owner : ''));
+    return {
+      aid: it.aid,
+      bvid: it.bvid || '',
+      title: it.title || '',
+      ownerName: String(ownerName || ''),
+      duration: toNumber(it.duration) || 0,
+      progress: toNumber(it.progress) || 0,
+      pubdate: toNumber(it.pubdate) || 0,
+      videos: toNumber(it.videos) || 1
+    };
+  }
+
+  function itemKey(item) {
+    if (!item || typeof item !== 'object') return '';
+    if (item.bvid) return 'bvid:' + item.bvid;
+    if (item.aid !== undefined && item.aid !== null && item.aid !== '') return 'aid:' + item.aid;
+    return '';
+  }
+
+  function isWatchedItem(item) {
+    if (!item || typeof item !== 'object') return false;
+    var p = toNumber(item.progress);
+    return p !== null && p < 0;
+  }
+
+  function loadHistory() {
+    var raw = storeRead(HISTORY_KEY);
+    if (!raw) return [];
+    try {
+      var parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch (e) { return []; }
+  }
+
+  function saveHistory(list) {
+    storeWrite(HISTORY_KEY, JSON.stringify(Array.isArray(list) ? list.slice(0, HISTORY_LIMIT) : []));
+  }
+
+  function recordHistory(items, reason) {
+    if (!items || !items.length) return;
+    var arr = loadHistory();
+    var now = Date.now();
+    for (var i = 0; i < items.length; i++) {
+      var s = items[i] && items[i].key ? items[i] : toSummary(items[i]);
+      var key = itemKey(s);
+      if (!key) continue;
+      for (var j = arr.length - 1; j >= 0; j--) {
+        if (arr[j] && (arr[j].key === key || itemKey(arr[j]) === key)) arr.splice(j, 1);
+      }
+      arr.unshift({
+        key: key, aid: s.aid, bvid: s.bvid || '', title: s.title || '',
+        ownerName: s.ownerName || '', duration: s.duration || 0, progress: s.progress,
+        pubdate: s.pubdate || 0, removedAt: now, reason: reason || ''
+      });
+    }
+    saveHistory(arr);
+  }
+
+  function removeHistoryKey(key) {
+    if (!key) return;
+    var arr = loadHistory();
+    var kept = [];
+    for (var i = 0; i < arr.length; i++) {
+      if (!arr[i]) continue;
+      if (arr[i].key === key || itemKey(arr[i]) === key) continue;
+      kept.push(arr[i]);
+    }
+    saveHistory(kept);
+  }
+
+  function loadCacheItems() {
+    var raw = storeRead(CACHE_KEY);
+    if (!raw) return [];
+    try {
+      var obj = JSON.parse(raw);
+      return obj && Array.isArray(obj.items) ? obj.items : [];
+    } catch (e) { return []; }
+  }
+
+  function saveCache(items) {
+    storeWrite(CACHE_KEY, JSON.stringify({ at: Date.now(), items: items || [] }));
+  }
+
+  function cacheRemoveKeys(keys) {
+    if (!keys || !keys.length) return;
+    var set = {};
+    for (var i = 0; i < keys.length; i++) if (keys[i]) set[keys[i]] = true;
+    var cur = loadCacheItems();
+    var kept = [];
+    for (var j = 0; j < cur.length; j++) {
+      if (!set[itemKey(cur[j])]) kept.push(cur[j]);
+    }
+    saveCache(kept);
+  }
+
+  /** 列表完整（没有下一页）时缓存一份精简列表，供管理页快速展示与导出使用 */
+  function saveCacheFromPayloadIfComplete(payload) {
+    if (!payload || !payload.data || !Array.isArray(payload.data.list)) return;
+    var d = payload.data;
+    if (d.has_more && d.next_key) return;
+    var items = [];
+    for (var i = 0; i < d.list.length; i++) items.push(toSummary(d.list[i]));
+    saveCache(items);
+  }
+
+  function autoRemoveEnabled() {
+    return storeRead(AUTO_REMOVE_KEY) === '1';
+  }
+
+  /** 从列表响应里滤掉已看完（progress < 0）的条目，返回被移除的原始条目 */
+  function filterWatchedFromPayload(payload, autoOn) {
+    if (!autoOn || !payload || !payload.data || !Array.isArray(payload.data.list)) return [];
+    var kept = [], removed = [];
+    for (var i = 0; i < payload.data.list.length; i++) {
+      var it = payload.data.list[i];
+      if (isWatchedItem(it)) removed.push(it); else kept.push(it);
+    }
+    if (removed.length) payload.data.list = kept;
+    return removed;
+  }
+
+  function deleteToview(http, auth, params, cb) {
+    var p = { csrf: auth && auth.csrf };
+    if (params) for (var k in params) if (hasOwn(params, k)) p[k] = params[k];
+    apiCall(http, 'POST', TOVIEW_DEL_URL, auth, p, function (err, json) {
+      if (err) { cb(err); return; }
+      cb(apiCodeError(json));
+    });
+  }
+
+  function addToview(http, auth, item, cb) {
+    var p = { csrf: auth && auth.csrf };
+    if (item && item.bvid) p.bvid = item.bvid;
+    else if (item && item.aid !== undefined && item.aid !== null && item.aid !== '') p.aid = item.aid;
+    else { cb('缺少 bvid/aid'); return; }
+    apiCall(http, 'POST', TOVIEW_ADD_URL, auth, p, function (err, json) {
+      if (err) { cb(err); return; }
+      cb(apiCodeError(json));
+    });
+  }
+
+  /** 顺序删除已看条目（每个删完再下一个），全部结束（含失败）后调用 callback */
+  function runAutoRemoveDeletes(removed, callback) {
+    var cb = callback || function () {};
+    if (!removed || !removed.length) { cb(); return; }
+    var http = (typeof $httpClient !== 'undefined') ? $httpClient : null;
+    var auth = loadAuth();
+    if (!http || !auth.csrf) {
+      console.log(LOG_PREFIX + '自动移除：缺少登录态，仅从本次列表隐藏 ' + removed.length + ' 条（未从服务器移除）');
+      cb();
+      return;
+    }
+    var i = 0;
+    function next() {
+      if (i >= removed.length) { cb(); return; }
+      var it = removed[i++];
+      var params = {};
+      if (it.aid !== undefined && it.aid !== null && it.aid !== '') params.aid = it.aid;
+      else if (it.bvid) params.bvid = it.bvid;
+      else { next(); return; }
+      deleteToview(http, auth, params, function (err) {
+        if (err) console.log(LOG_PREFIX + '自动移除失败 aid=' + it.aid + '：' + err);
+        else console.log(LOG_PREFIX + '自动移除已看：' + (it.title || it.bvid || it.aid));
+        next();
+      });
+    }
+    next();
+  }
+
+  /**
+   * 从已保存的请求地址向上游拉取完整稍后再看列表（自动翻完所有分页）。
+   * callback(err, rawItems)。
+   */
+  function fetchFullList(http, auth, listUrl, cb) {
+    if (!http || typeof http.get !== 'function') { cb('网络组件不可用'); return; }
+    if (!listUrl) { cb('还没有同步到列表地址，请先在 App 打开一次「稍后再看」'); return; }
+    var headers = authHeaders(auth, true);
+    try {
+      http.get({ url: listUrl, headers: headers }, function (err, resp, body) {
+        if (err) { cb('请求失败: ' + err); return; }
+        var status = resp && (resp.status !== undefined ? resp.status : resp.statusCode);
+        if (status !== undefined && status !== null && Number(status) !== 200) { cb('HTTP ' + status); return; }
+        var json = parseJsonSafe(body);
+        if (!json || Number(json.code) !== 0 || !json.data || !Array.isArray(json.data.list)) {
+          cb('列表接口返回异常' + (json && json.code !== undefined ? '（code=' + json.code + '）' : ''));
+          return;
+        }
+        fetchAllWatchlaterPayload(json, listUrl, headers, function (opts, c) { http.get(opts, c); },
+          function (err2, full, meta) {
+            if (err2) { cb(err2); return; }
+            if (!meta || !meta.complete) { cb('未取得全部分页'); return; }
+            cb(null, full.data.list);
+          });
+      });
+    } catch (e) {
+      cb(String(e && e.message ? e.message : e));
+    }
+  }
+
   // ===== 「我的」页注入 =====
 
   function isMineUrl(url) {
@@ -350,6 +698,10 @@
 
   function isSettingsUrl(url) {
     return typeof url === 'string' && SETTINGS_URL_RE.test(url);
+  }
+
+  function isSettingsApiUrl(url) {
+    return typeof url === 'string' && SETTINGS_API_URL_RE.test(url);
   }
 
   function buildEntryTitle(sortType) {
@@ -426,25 +778,383 @@
       .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
+  /** 设置页内嵌在 App WebView 里执行的客户端脚本（字符串化后塞进 HTML） */
+  function settingsPageClient() {
+    var API = 'https://api.bilibili.com/__watchlater_sort__/api';
+    var state = { autoRemove: false, exportTpl: '', exportItems: [], exportLoaded: false,
+      manageLoaded: false, listItems: [], favItems: [], historyItems: [] };
+    function $(id) { return document.getElementById(id); }
+    function each(sel, fn) {
+      var list = document.querySelectorAll(sel);
+      for (var i = 0; i < list.length; i++) fn(list[i], i);
+    }
+    function esc(s) {
+      return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
+        return c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;';
+      });
+    }
+    function api(action, data, cb) {
+      var body = {}, k;
+      if (data) for (k in data) if (Object.prototype.hasOwnProperty.call(data, k)) body[k] = data[k];
+      body.action = action;
+      fetch(API, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
+        .then(function (r) { return r.json(); })
+        .then(function (j) { cb(null, j); })
+        .catch(function (e) { cb(e || '网络错误'); });
+    }
+    function msg(id, text, bad) {
+      var n = $(id); if (!n) return;
+      n.textContent = text || ''; n.className = 'msg' + (bad ? ' bad' : '');
+    }
+    function fmtTime(sec) {
+      sec = Math.floor(Number(sec) || 0);
+      var h = Math.floor(sec / 3600), m = Math.floor((sec % 3600) / 60), s = sec % 60;
+      function p(n) { return (n < 10 ? '0' : '') + n; }
+      return (h > 0 ? h + ':' : '') + p(m) + ':' + p(s);
+    }
+    function fmtStamp(ts) {
+      var d = new Date(Number(ts) || 0);
+      function p(n) { return (n < 10 ? '0' : '') + n; }
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    }
+    function switchTab(name) {
+      each('.tab', function (b) { b.className = 'tab' + (b.getAttribute('data-tab') === name ? ' on' : ''); });
+      each('.panel', function (p) { p.style.display = p.id === 'panel-' + name ? '' : 'none'; });
+      if (name === 'manage' && !state.manageLoaded) loadList();
+      if (name === 'history') loadHistory();
+      if (name === 'export' && !state.exportLoaded) loadExport();
+      if (name === 'batch') loadFolders();
+    }
+    each('.tab', function (b) {
+      b.addEventListener('click', function () { switchTab(b.getAttribute('data-tab')); });
+    });
+
+    // ----- 状态 / 自动移除 -----
+    function setAutoButton() {
+      var b = $('btn-auto'); if (!b) return;
+      b.textContent = state.autoRemove ? '已开启' : '已关闭';
+      b.className = 'btn2' + (state.autoRemove ? ' on' : '');
+    }
+    function loadState() {
+      api('state', null, function (err, j) {
+        if (err || !j || !j.ok) return;
+        state.autoRemove = !!j.autoRemove;
+        state.exportTpl = j.exportTpl || '';
+        setAutoButton();
+        if (!j.hasAuth) msg('msg-manage', '还没同步到 B 站登录态：请先回到 App 打开一次「稍后再看」列表再回来。', true);
+        else if (!j.hasCsrf) msg('msg-manage', '登录态不完整（缺少 bili_jct），请在 App 里重新打开本页面再试。', true);
+      });
+    }
+    function toggleAuto() {
+      api('setAutoRemove', { value: state.autoRemove ? '0' : '1' }, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-manage', (j && j.error) || err || '设置失败', true); return; }
+        state.autoRemove = !!j.autoRemove; setAutoButton();
+        msg('msg-manage', state.autoRemove ? '已开启自动移除已看' : '已关闭自动移除已看', false);
+      });
+    }
+
+    // ----- 管理 -----
+    function renderList(items) {
+      var box = $('list-box'); state.listItems = items || [];
+      $('count-list').textContent = '共 ' + state.listItems.length + ' 条';
+      if (!state.listItems.length) { box.innerHTML = '<div class="sub">列表为空</div>'; return; }
+      var h = '';
+      for (var i = 0; i < state.listItems.length; i++) {
+        var it = state.listItems[i];
+        var prog = it.progress < 0 ? '已看完' : (it.duration ? Math.min(100, Math.max(0, Math.round(it.progress / it.duration * 100))) + '%' : '');
+        h += '<label class="item"><input type="checkbox" class="chk" data-aid="' + esc(it.aid) + '">' +
+          '<span class="ititle">' + esc(it.title) + '</span><span class="isub">' + esc(it.ownerName || '') + ' · ' +
+          fmtTime(it.duration) + (prog ? ' · ' + prog : '') + '</span>' +
+          '<button class="btn2 tiny" data-remove-aid="' + esc(it.aid) + '">移除</button></label>';
+      }
+      box.innerHTML = h;
+    }
+    function loadList() {
+      state.manageLoaded = true;
+      $('list-box').innerHTML = '<div class="sub">正在加载…</div>';
+      api('list', null, function (err, j) {
+        if (err || !j || !j.ok) { $('list-box').innerHTML = ''; msg('msg-manage', (j && j.error) || err || '加载失败', true); return; }
+        renderList(j.items);
+      });
+    }
+    function removeAids(aids) {
+      if (!aids.length) return;
+      msg('msg-manage', '正在移除 ' + aids.length + ' 条…', false);
+      api('remove', { aids: aids }, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-manage', (j && j.error) || err || '移除失败', true); return; }
+        msg('msg-manage', '已移除 ' + j.removed + ' 条' + (j.failed ? '，失败 ' + j.failed + ' 条' : ''), !!j.failed);
+        loadList();
+      });
+    }
+    $('btn-auto').addEventListener('click', toggleAuto);
+    $('btn-reload-list').addEventListener('click', loadList);
+    $('btn-remove-selected').addEventListener('click', function () {
+      var aids = [];
+      each('.chk', function (c) { if (c.checked) aids.push(c.getAttribute('data-aid')); });
+      if (!aids.length) { msg('msg-manage', '先勾选要移除的视频', true); return; }
+      if (confirm('确定移除选中的 ' + aids.length + ' 条？')) removeAids(aids);
+    });
+    $('list-box').addEventListener('click', function (e) {
+      var t = e.target;
+      if (t && t.getAttribute && t.getAttribute('data-remove-aid') !== null && t.getAttribute('data-remove-aid') !== '') {
+        var aid = t.getAttribute('data-remove-aid');
+        if (confirm('确定从稍后再看移除这一条？')) removeAids([aid]);
+      }
+    });
+    $('btn-remove-watched').addEventListener('click', function () {
+      if (!confirm('确定移除所有已看完的视频？')) return;
+      msg('msg-manage', '正在移除已看完…', false);
+      api('removeWatched', null, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-manage', (j && j.error) || err || '操作失败', true); return; }
+        msg('msg-manage', j.removed > 0 ? ('已移除已看完 ' + j.removed + ' 条') : (j.message || '没有已看完的视频'), false);
+        loadList();
+      });
+    });
+    $('btn-clear-all').addEventListener('click', function () {
+      if (!confirm('确定清空稍后再看全部内容？可在「移除记录」里逐条恢复。')) return;
+      msg('msg-manage', '正在清空…', false);
+      api('clearAll', null, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-manage', (j && j.error) || err || '操作失败', true); return; }
+        msg('msg-manage', '已清空 ' + j.removed + ' 条，可在「移除记录」里恢复', false);
+        loadList();
+      });
+    });
+
+    // ----- 导出 -----
+    function applyTpl(tpl, it) {
+      return String(tpl).replace(/\$\{ITEM\.([A-Za-z0-9_.]+)\}/g, function (m, path) {
+        if (path === 'owner.name' || path === 'ownerName' || path === 'owner') return it.ownerName || '';
+        if (path === 'bvid' || path === 'title' || path === 'aid' || path === 'duration' || path === 'pubdate' || path === 'progress') {
+          return String(it[path] == null ? '' : it[path]);
+        }
+        return '';
+      });
+    }
+    function renderExport() {
+      var tpl = $('tpl-input').value || state.exportTpl;
+      var mode = $('export-mode').value;
+      var items = state.exportItems || [];
+      if (mode === 'json') { $('export-out').value = JSON.stringify(items, null, 2); return; }
+      var lines = [];
+      for (var i = 0; i < items.length; i++) lines.push(applyTpl(tpl, items[i]));
+      $('export-out').value = lines.join('\n');
+    }
+    function loadExport() {
+      state.exportLoaded = true;
+      msg('msg-export', '正在读取完整列表…', false);
+      api('export', null, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-export', (j && j.error) || err || '导出失败', true); return; }
+        state.exportItems = j.items || [];
+        state.exportTpl = j.template || '';
+        $('tpl-input').value = state.exportTpl;
+        renderExport();
+        msg('msg-export', '共 ' + state.exportItems.length + ' 条' + (j.fromCache ? '（来自本地缓存）' : ''), false);
+      });
+    }
+    $('btn-export').addEventListener('click', function () {
+      if (!state.exportLoaded) loadExport(); else renderExport();
+    });
+    $('export-mode').addEventListener('change', renderExport);
+    $('btn-save-tpl').addEventListener('click', function () {
+      api('saveTpl', { template: $('tpl-input').value }, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-export', (j && j.error) || err || '保存失败', true); return; }
+        state.exportTpl = j.template; $('tpl-input').value = j.template;
+        msg('msg-export', '模板已保存', false);
+      });
+    });
+    $('btn-copy').addEventListener('click', function () {
+      var ta = $('export-out');
+      ta.focus(); ta.select();
+      var ok = false;
+      try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      if (!ok && navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(ta.value).then(function () { msg('msg-export', '已复制', false); }, function () { msg('msg-export', '复制失败，请长按文本框手动复制', true); });
+        return;
+      }
+      msg('msg-export', ok ? '已复制' : '复制失败，请长按文本框手动复制', !ok);
+    });
+
+    // ----- 批量添加 -----
+    function loadFolders() {
+      var sel = $('fav-select');
+      api('favFolders', null, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-batch', (j && j.error) || err || '收藏夹加载失败', true); return; }
+        var h = '<option value="">选择收藏夹（' + (j.folders || []).length + ' 个）</option>';
+        for (var i = 0; i < j.folders.length; i++) {
+          var f = j.folders[i];
+          h += '<option value="' + esc(f.id) + '">' + esc(f.title) + '（' + (f.media_count || 0) + '）</option>';
+        }
+        sel.innerHTML = h;
+      });
+    }
+    function renderFav() {
+      var box = $('fav-box'); var kw = ($('fav-filter').value || '').replace(/^\s+|\s+$/g, '').toLowerCase();
+      var h = '', shown = 0;
+      for (var i = 0; i < state.favItems.length; i++) {
+        var it = state.favItems[i];
+        if (kw && String(it.title || '').toLowerCase().indexOf(kw) < 0) continue;
+        shown++;
+        h += '<label class="item"><input type="checkbox" class="favchk" data-row="' + i + '">' +
+          '<span class="ititle">' + esc(it.title) + '</span><span class="isub">' + esc(it.ownerName || '') + '</span></label>';
+      }
+      box.innerHTML = h || '<div class="sub">没有视频</div>';
+      $('fav-count').textContent = '显示 ' + shown + ' / 共 ' + state.favItems.length + ' 条';
+    }
+    $('btn-fav-load').addEventListener('click', function () {
+      var id = $('fav-select').value;
+      if (!id) { msg('msg-batch', '先选择收藏夹', true); return; }
+      msg('msg-batch', '正在读取收藏夹视频…', false);
+      api('favItems', { mediaId: id }, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-batch', (j && j.error) || err || '读取失败', true); return; }
+        state.favItems = j.items || [];
+        renderFav();
+        msg('msg-batch', '共 ' + state.favItems.length + ' 条' + (j.partial ? '（仅读取了前 25 页）' : ''), false);
+      });
+    });
+    $('fav-filter').addEventListener('input', renderFav);
+    $('btn-fav-add').addEventListener('click', function () {
+      var items = [];
+      each('.favchk', function (c) {
+        if (c.checked) {
+          var it = state.favItems[Number(c.getAttribute('data-row'))];
+          if (it) items.push({ bvid: it.bvid, aid: it.aid, title: it.title });
+        }
+      });
+      if (!items.length) { msg('msg-batch', '先勾选要添加的视频', true); return; }
+      msg('msg-batch', '正在添加 ' + items.length + ' 条…', false);
+      api('add', { items: items }, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-batch', (j && j.error) || err || '添加失败', true); return; }
+        msg('msg-batch', '已添加 ' + j.added + ' 条' + (j.failed ? '，失败 ' + j.failed + ' 条' : ''), !!j.failed);
+      });
+    });
+    function extractBvids(text) {
+      var re = /bv[0-9A-Za-z]{10}/ig, out = [], seen = {}, m;
+      while ((m = re.exec(String(text || '')))) {
+        var v = 'BV' + m[0].slice(2);
+        if (!seen[v]) { seen[v] = true; out.push(v); }
+      }
+      return out;
+    }
+    $('btn-text-parse').addEventListener('click', function () {
+      var ids = extractBvids($('bvtxt').value);
+      $('bv-preview').textContent = ids.length ? ('提取到 ' + ids.length + ' 个 BV 号：' + ids.join(' ')) : '没有提取到 BV 号';
+    });
+    $('btn-text-add').addEventListener('click', function () {
+      var ids = extractBvids($('bvtxt').value);
+      if (!ids.length) { msg('msg-batch', '没有提取到 BV 号', true); return; }
+      var items = [];
+      for (var i = 0; i < ids.length; i++) items.push({ bvid: ids[i] });
+      msg('msg-batch', '正在添加 ' + items.length + ' 条…', false);
+      api('add', { items: items }, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-batch', (j && j.error) || err || '添加失败', true); return; }
+        msg('msg-batch', '已添加 ' + j.added + ' 条' + (j.failed ? '，失败 ' + j.failed + ' 条' : ''), !!j.failed);
+      });
+    });
+
+    // ----- 移除记录 -----
+    function renderHistory(items) {
+      var box = $('history-box'); state.historyItems = items || [];
+      $('count-history').textContent = '共 ' + state.historyItems.length + ' 条';
+      if (!state.historyItems.length) { box.innerHTML = '<div class="sub">暂无移除记录</div>'; return; }
+      var h = '';
+      for (var i = 0; i < state.historyItems.length; i++) {
+        var it = state.historyItems[i];
+        h += '<div class="item"><span class="ititle">' + esc(it.title) + '</span><span class="isub">' +
+          fmtStamp(it.removedAt) + (it.reason ? ' · ' + esc(it.reason) : '') + '</span>' +
+          '<button class="btn2 tiny" data-restore="' + i + '">恢复</button></div>';
+      }
+      box.innerHTML = h;
+    }
+    function loadHistory() {
+      api('history', null, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-history', (j && j.error) || err || '加载失败', true); return; }
+        renderHistory(j.items);
+      });
+    }
+    function restoreItems(items) {
+      if (!items.length) return;
+      msg('msg-history', '正在恢复 ' + items.length + ' 条…', false);
+      api('restore', { items: items }, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-history', (j && j.error) || err || '恢复失败', true); return; }
+        msg('msg-history', '已恢复 ' + j.restored + ' 条' + (j.failed ? '，失败 ' + j.failed + ' 条' : ''), !!j.failed);
+        loadHistory();
+      });
+    }
+    $('history-box').addEventListener('click', function (e) {
+      var t = e.target;
+      if (t && t.getAttribute && t.getAttribute('data-restore') !== null) {
+        var it = state.historyItems[Number(t.getAttribute('data-restore'))];
+        if (it) restoreItems([{ key: it.key, bvid: it.bvid, aid: it.aid, title: it.title }]);
+      }
+    });
+    $('btn-restore-all').addEventListener('click', function () {
+      var items = [];
+      for (var i = 0; i < state.historyItems.length; i++) {
+        var it = state.historyItems[i];
+        items.push({ key: it.key, bvid: it.bvid, aid: it.aid, title: it.title });
+      }
+      if (!items.length) { msg('msg-history', '没有可恢复的记录', true); return; }
+      if (confirm('确定恢复全部 ' + items.length + ' 条？')) restoreItems(items);
+    });
+    $('btn-clear-history').addEventListener('click', function () {
+      if (!confirm('确定清空移除记录？（不会影响稍后再看列表）')) return;
+      api('clearHistory', null, function (err, j) {
+        if (err || !j || !j.ok) { msg('msg-history', (j && j.error) || err || '操作失败', true); return; }
+        renderHistory([]);
+        msg('msg-history', '记录已清空', false);
+      });
+    });
+
+    loadState();
+  }
+
   function buildSettingsHtml(effectiveSort, sourceLabel) {
     var html = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8">' +
       '<meta name="viewport" content="width=device-width,initial-scale=1">' +
       '<title>稍后再看排序</title><style>' +
-      'body{font-family:-apple-system,"PingFang SC",sans-serif;background:#f6f7f9;color:#18191c;margin:0;padding:18px;}' +
-      'h1{font-size:22px;margin:6px 0 4px;}p{color:#61666d;font-size:14px;line-height:1.6;margin:6px 0 0;}' +
-      '.now{background:#fff;border-radius:12px;padding:14px 16px;margin:14px 0;font-size:15px;line-height:1.7;}' +
-      '.now b{color:#fb7299;}.src{color:#9499a0;font-size:13px;}' +
+      'body{font-family:-apple-system,"PingFang SC",sans-serif;background:#f6f7f9;color:#18191c;margin:0;padding:14px 14px 40px;}' +
+      'h1{font-size:22px;margin:6px 0 4px;}p.lead{color:#61666d;font-size:13px;line-height:1.6;margin:4px 0 0;}' +
+      '.now{background:#fff;border-radius:12px;padding:12px 14px;margin:12px 0;font-size:14px;line-height:1.7;}' +
+      '.now b{color:#fb7299;}.src{color:#9499a0;font-size:12px;}' +
+      '.tabs{display:flex;gap:6px;overflow-x:auto;margin:10px 0;}' +
+      '.tab{flex:1 0 auto;padding:9px 10px;border-radius:10px;border:1px solid #e3e5e7;background:#fff;color:#61666d;font-size:14px;}' +
+      '.tab.on{background:#fb7299;color:#fff;border-color:#fb7299;font-weight:600;}' +
       '.grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;}' +
-      'a.btn{display:block;text-align:center;padding:14px 8px;background:#fff;border-radius:12px;color:#18191c;' +
+      'a.btn{display:block;text-align:center;padding:13px 8px;background:#fff;border-radius:12px;color:#18191c;' +
       'text-decoration:none;font-size:16px;border:1px solid #e3e5e7;}' +
       'a.btn.on{background:#fb7299;color:#fff;border-color:#fb7299;font-weight:600;}' +
-      'a.reset{display:block;text-align:center;padding:13px;margin-top:14px;background:#fff;border-radius:12px;' +
-      'color:#61666d;text-decoration:none;font-size:15px;}' +
-      'small{display:block;color:#9499a0;margin-top:16px;font-size:13px;line-height:1.7;}' +
+      'a.reset{display:block;text-align:center;padding:12px;margin-top:12px;background:#fff;border-radius:12px;color:#61666d;text-decoration:none;font-size:15px;}' +
+      'small{display:block;color:#9499a0;margin-top:14px;font-size:12px;line-height:1.7;}' +
+      '.card{background:#fff;border-radius:12px;padding:12px 14px;margin:10px 0;}' +
+      '.rowline{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:8px;}' +
+      '.sub{color:#9499a0;font-size:12px;line-height:1.6;}' +
+      '.btns{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0;align-items:center;}' +
+      '.btn2{padding:9px 12px;border-radius:10px;border:1px solid #e3e5e7;background:#fff;color:#18191c;font-size:14px;}' +
+      '.btn2.on{background:#fb7299;color:#fff;border-color:#fb7299;}' +
+      '.btn2.danger{color:#f25d8e;}' +
+      '.btn2.tiny{padding:4px 8px;font-size:12px;margin-left:auto;flex:0 0 auto;}' +
+      '.input{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:10px;border:1px solid #e3e5e7;font-size:14px;background:#fff;color:#18191c;}' +
+      'select.input{width:auto;max-width:100%;}' +
+      '.textarea{width:100%;box-sizing:border-box;padding:9px 10px;border-radius:10px;border:1px solid #e3e5e7;font-size:13px;background:#fff;color:#18191c;margin-top:6px;font-family:ui-monospace,Menlo,monospace;}' +
+      '.msg{font-size:13px;color:#2b8a3e;margin:6px 0;min-height:18px;}' +
+      '.msg.bad{color:#d9304f;}' +
+      '.items{margin-top:6px;}' +
+      '.item{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid #f1f2f3;font-size:14px;}' +
+      '.item input{margin:0;flex:0 0 auto;}' +
+      '.ititle{flex:1 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
+      '.isub{color:#9499a0;font-size:11px;flex:0 0 auto;max-width:38%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}' +
       '</style></head><body><h1>稍后再看排序</h1>' +
-      '<p>选择排序方式后，回到 App 重新进入「稍后再看」即可生效。</p>' +
+      '<p class="lead">排序立即生效；管理、导出、批量添加与移除记录都在这里操作。</p>' +
       '<div class="now">当前生效：<b>' + htmlEscape(SORT_LABEL[effectiveSort] || effectiveSort) + '</b>' +
-      '<br><span class="src">来源：' + htmlEscape(sourceLabel) + '</span></div><div class="grid">';
+      '<br><span class="src">来源：' + htmlEscape(sourceLabel) + '</span></div>' +
+      '<div class="tabs">' +
+      '<button class="tab on" data-tab="sort">排序</button>' +
+      '<button class="tab" data-tab="manage">管理</button>' +
+      '<button class="tab" data-tab="export">导出</button>' +
+      '<button class="tab" data-tab="batch">批量添加</button>' +
+      '<button class="tab" data-tab="history">移除记录</button>' +
+      '</div>' +
+      '<div id="panel-sort" class="panel"><div class="grid">';
     for (var i = 0; i < SORT_ORDER.length; i++) {
       var key = SORT_ORDER[i];
       var cls = key === effectiveSort ? 'btn on' : 'btn';
@@ -453,13 +1163,281 @@
     }
     html += '</div><a class="reset" href="' + SETTINGS_URI + '?sort=__reset__">恢复跟随插件参数</a>' +
       '<small>「默认」= 添加顺序；带 ↓ 表示倒序。设置保存在本机 Loon 持久化存储，重启 VPN 不丢失；' +
-      '脚本排序规则与原版 BilibiliWatchlaterPlus 油猴脚本一致。</small></body></html>';
+      '脚本排序规则与原版 BilibiliWatchlaterPlus 油猴脚本一致。切换设置后回到 App 重新进入「稍后再看」生效。</small></div>' +
+      '<div id="panel-manage" class="panel" style="display:none">' +
+      '<div class="card"><div class="rowline"><div><b>自动移除已看</b><div class="sub">打开稍后再看列表时，已看完（进度 100%）的视频会自动从列表中移除并记入「移除记录」。</div></div>' +
+      '<button id="btn-auto" class="btn2">…</button></div></div>' +
+      '<div class="card"><div class="rowline"><b>批量操作</b></div><div class="btns">' +
+      '<button id="btn-remove-watched" class="btn2">移除已看完</button>' +
+      '<button id="btn-clear-all" class="btn2 danger">清空稍后再看</button>' +
+      '<button id="btn-reload-list" class="btn2">刷新列表</button></div>' +
+      '<div id="msg-manage" class="msg"></div></div>' +
+      '<div class="card"><div class="rowline"><b>稍后再看列表</b><span id="count-list" class="sub"></span></div>' +
+      '<div id="list-box" class="items"><div class="sub">切到本页自动加载…</div></div>' +
+      '<div class="btns"><button id="btn-remove-selected" class="btn2 danger">移除选中</button></div></div></div>' +
+      '<div id="panel-export" class="panel" style="display:none">' +
+      '<div class="card"><div class="sub">导出模板（每行一条，可用 ${ITEM.bvid} ${ITEM.title} ${ITEM.aid} ${ITEM.owner.name} ${ITEM.duration} ${ITEM.pubdate} ${ITEM.progress}）</div>' +
+      '<input id="tpl-input" class="input" type="text" style="margin-top:6px">' +
+      '<div class="btns"><button id="btn-save-tpl" class="btn2">保存模板</button>' +
+      '<select id="export-mode" class="input"><option value="tpl">按模板</option><option value="json">JSON</option></select>' +
+      '<button id="btn-export" class="btn2">重新生成</button><button id="btn-copy" class="btn2">复制</button></div>' +
+      '<div id="msg-export" class="msg"></div>' +
+      '<textarea id="export-out" class="textarea" rows="10" readonly></textarea></div></div>' +
+      '<div id="panel-batch" class="panel" style="display:none">' +
+      '<div class="card"><b>从收藏夹添加</b>' +
+      '<div class="btns"><select id="fav-select" class="input"><option value="">加载收藏夹…</option></select>' +
+      '<button id="btn-fav-load" class="btn2">加载视频</button></div>' +
+      '<div id="msg-batch" class="msg"></div>' +
+      '<input id="fav-filter" class="input" type="text" placeholder="按标题关键字筛选">' +
+      '<div id="fav-box" class="items"></div>' +
+      '<div class="btns"><button id="btn-fav-add" class="btn2">添加选中</button><span id="fav-count" class="sub"></span></div></div>' +
+      '<div class="card"><b>从文本添加</b>' +
+      '<div class="sub">粘贴含 BV 号的文本或 BV 号列表，自动提取并加入稍后再看</div>' +
+      '<textarea id="bvtxt" class="textarea" rows="4" placeholder="BV1xx411c7mD ..."></textarea>' +
+      '<div class="btns"><button id="btn-text-add" class="btn2">提取并添加</button><button id="btn-text-parse" class="btn2">仅提取</button></div>' +
+      '<div id="bv-preview" class="sub"></div></div></div>' +
+      '<div id="panel-history" class="panel" style="display:none">' +
+      '<div class="card"><div class="rowline"><b>移除记录</b><span id="count-history" class="sub"></span></div>' +
+      '<div id="msg-history" class="msg"></div>' +
+      '<div id="history-box" class="items"><div class="sub">切到本页自动加载…</div></div>' +
+      '<div class="btns"><button id="btn-restore-all" class="btn2">全部恢复</button>' +
+      '<button id="btn-clear-history" class="btn2 danger">清空记录</button></div></div></div>' +
+      '<script>(' + settingsPageClient.toString() + ')();</script></body></html>';
     return html;
   }
 
-  function handleSettingsRequest(done) {
-    var request = (typeof $request !== 'undefined' && $request) ? $request : null;
-    var query = parseQuery(request && request.url);
+  function sendSettingsJson(done, obj) {
+    done({
+      response: {
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+        body: JSON.stringify(obj)
+      }
+    });
+  }
+
+  /** 设置页内部的本地 API（POST JSON body：{action:...}），请求阶段直接本地响应 */
+  function handleSettingsApiRequest(done, sortArg, httpClient, request) {
+    var req = request || (typeof $request !== 'undefined' ? $request : null);
+    rememberAuthFromRequest(req);
+    var http = httpClient || (typeof $httpClient !== 'undefined' ? $httpClient : null);
+    var payload = parseJsonSafe(req && req.body) || {};
+    var action = String(payload.action || '');
+    var auth = loadAuth();
+    var finished = false;
+    function finish(obj) { if (finished) return; finished = true; sendSettingsJson(done, obj); }
+    function fail(text) { finish({ ok: false, error: text }); }
+    if (!http && action !== 'state' && action !== 'history' && action !== 'clearHistory' && action !== 'setAutoRemove' && action !== 'saveTpl') {
+      fail('网络组件不可用');
+      return;
+    }
+    var listUrl = storeRead(LIST_URL_KEY);
+    var eff = resolveSortType(sortArg);
+    if (action === 'state') {
+      finish({
+        ok: true, sort: eff.sortType, sortLabel: SORT_LABEL[eff.sortType] || eff.sortType, sortSource: eff.source,
+        autoRemove: autoRemoveEnabled(), hasAuth: !!auth.cookie, hasCsrf: !!auth.csrf,
+        exportTpl: storeRead(EXPORT_TPL_KEY) || DEFAULT_EXPORT_TPL
+      });
+      return;
+    }
+    if (action === 'list') {
+      fetchFullList(http, auth, listUrl, function (err, items) {
+        if (err) { fail(err); return; }
+        saveCache(items.map(toSummary));
+        var sorted = sortWatchlaterList(items, eff.sortType).map(toSummary);
+        finish({ ok: true, items: sorted, total: sorted.length });
+      });
+      return;
+    }
+    if (action === 'removeWatched') {
+      if (!auth.csrf) { fail('缺少登录态（bili_jct），请先回到 App 打开一次「稍后再看」或本页面后再试'); return; }
+      fetchFullList(http, auth, listUrl, function (err, items) {
+        if (err) { fail(err); return; }
+        var watched = [];
+        for (var i = 0; i < items.length; i++) if (isWatchedItem(items[i])) watched.push(items[i]);
+        if (!watched.length) { finish({ ok: true, removed: 0, message: '没有已看完的视频' }); return; }
+        apiCall(http, 'POST', TOVIEW_DEL_URL, auth, { csrf: auth.csrf, viewed: 'true' }, function (err2, json) {
+          if (err2) { fail(err2); return; }
+          var e = apiCodeError(json);
+          if (e) { fail(e); return; }
+          var sums = watched.map(toSummary);
+          recordHistory(sums, '移除已看完');
+          cacheRemoveKeys(sums.map(itemKey));
+          finish({ ok: true, removed: watched.length });
+        });
+      });
+      return;
+    }
+    if (action === 'clearAll') {
+      if (!auth.csrf) { fail('缺少登录态（bili_jct），请先回到 App 打开一次「稍后再看」或本页面后再试'); return; }
+      fetchFullList(http, auth, listUrl, function (err, items) {
+        if (err) { fail(err); return; }
+        apiCall(http, 'POST', TOVIEW_CLEAR_URL, auth, { csrf: auth.csrf }, function (err2, json) {
+          if (err2) { fail(err2); return; }
+          var e = apiCodeError(json);
+          if (e) { fail(e); return; }
+          recordHistory(items.map(toSummary), '清空稍后再看');
+          saveCache([]);
+          finish({ ok: true, removed: items.length });
+        });
+      });
+      return;
+    }
+    if (action === 'remove') {
+      var aids = [];
+      if (Array.isArray(payload.aids)) for (var ai = 0; ai < payload.aids.length; ai++) aids.push(String(payload.aids[ai]));
+      if (!aids.length) { fail('没有选中条目'); return; }
+      if (!auth.csrf) { fail('缺少登录态（bili_jct），请先回到 App 打开一次「稍后再看」或本页面后再试'); return; }
+      fetchFullList(http, auth, listUrl, function (err, items) {
+        var byAid = {};
+        if (!err && items) {
+          for (var i = 0; i < items.length; i++) {
+            if (items[i] && items[i].aid !== undefined && items[i].aid !== null) byAid[String(items[i].aid)] = items[i];
+          }
+        }
+        var removed = [], failedCount = 0, idx = 0;
+        function next() {
+          if (idx >= aids.length) {
+            var sums = removed.map(toSummary);
+            recordHistory(sums, '手动移除');
+            cacheRemoveKeys(sums.map(itemKey));
+            finish({ ok: true, removed: removed.length, failed: failedCount });
+            return;
+          }
+          var aid = aids[idx++];
+          deleteToview(http, auth, { aid: aid }, function (e2) {
+            if (e2) failedCount++; else removed.push(byAid[aid] || { aid: aid });
+            next();
+          });
+        }
+        next();
+      });
+      return;
+    }
+    if (action === 'history') {
+      finish({ ok: true, items: loadHistory() });
+      return;
+    }
+    if (action === 'clearHistory') {
+      saveHistory([]);
+      finish({ ok: true });
+      return;
+    }
+    if (action === 'restore') {
+      var ritems = Array.isArray(payload.items) ? payload.items : [];
+      if (!ritems.length) { fail('没有要恢复的记录'); return; }
+      if (!auth.csrf) { fail('缺少登录态（bili_jct），请先回到 App 打开一次「稍后再看」或本页面后再试'); return; }
+      var restored = 0, rfailed = 0, ri = 0;
+      function rnext() {
+        if (ri >= ritems.length) { finish({ ok: true, restored: restored, failed: rfailed }); return; }
+        var it = ritems[ri++];
+        addToview(http, auth, it, function (e2) {
+          if (e2) rfailed++;
+          else { restored++; removeHistoryKey(it.key || itemKey(it)); }
+          rnext();
+        });
+      }
+      rnext();
+      return;
+    }
+    if (action === 'setAutoRemove') {
+      var v = String(payload.value) === '1' ? '1' : '0';
+      storeWrite(AUTO_REMOVE_KEY, v);
+      finish({ ok: true, autoRemove: v === '1' });
+      return;
+    }
+    if (action === 'export') {
+      fetchFullList(http, auth, listUrl, function (err, items) {
+        if (err) {
+          var cached = loadCacheItems();
+          if (cached.length) {
+            finish({ ok: true, items: cached, template: storeRead(EXPORT_TPL_KEY) || DEFAULT_EXPORT_TPL, fromCache: true });
+          } else fail(err);
+          return;
+        }
+        var sums = sortWatchlaterList(items, eff.sortType).map(toSummary);
+        saveCache(sums);
+        finish({ ok: true, items: sums, template: storeRead(EXPORT_TPL_KEY) || DEFAULT_EXPORT_TPL });
+      });
+      return;
+    }
+    if (action === 'saveTpl') {
+      var tpl = payload.template == null ? '' : String(payload.template);
+      if (tpl.length > 500) { fail('模板过长（最多 500 字符）'); return; }
+      if (!tpl) tpl = DEFAULT_EXPORT_TPL;
+      storeWrite(EXPORT_TPL_KEY, tpl);
+      finish({ ok: true, template: tpl });
+      return;
+    }
+    if (action === 'favFolders') {
+      var uid = parseCookies(auth.cookie).DedeUserID || '';
+      if (!uid) { fail('未获取到登录 Cookie（DedeUserID），请先回到 App 打开一次「稍后再看」或本页面后再试'); return; }
+      apiCall(http, 'GET', FAV_FOLDERS_URL + '?up_mid=' + encodeURIComponent(uid), auth, null, function (err, json) {
+        if (err) { fail(err); return; }
+        var e = apiCodeError(json);
+        if (e) { fail(e); return; }
+        var list = (json.data && json.data.list) || [], folders = [];
+        for (var i = 0; i < list.length; i++) {
+          folders.push({ id: list[i].id, title: list[i].title || '', media_count: list[i].media_count || 0 });
+        }
+        finish({ ok: true, folders: folders });
+      });
+      return;
+    }
+    if (action === 'favItems') {
+      var mediaId = String(payload.mediaId || '');
+      if (!mediaId) { fail('缺少收藏夹 ID'); return; }
+      if (!auth.cookie) { fail('缺少登录 Cookie，请先回到 App 打开一次「稍后再看」或本页面后再试'); return; }
+      var fout = [], pn = 1, MAXP = 25;
+      function fstep() {
+        if (pn > MAXP) { finish({ ok: true, items: fout, partial: true }); return; }
+        var url = FAV_RESOURCE_URL + '?media_id=' + encodeURIComponent(mediaId) + '&pn=' + pn +
+          '&ps=20&platform=web&order=mctime&desc=1';
+        apiCall(http, 'GET', url, auth, null, function (err, json) {
+          if (err) { if (pn === 1) fail(err); else finish({ ok: true, items: fout, partial: true }); return; }
+          var e = apiCodeError(json);
+          if (e) { if (pn === 1) fail(e); else finish({ ok: true, items: fout, partial: true }); return; }
+          var data = json.data || {};
+          var medias = Array.isArray(data.medias) ? data.medias : [];
+          for (var i = 0; i < medias.length; i++) {
+            var m = medias[i];
+            fout.push({ aid: m.aid, bvid: m.bvid || '', title: m.title || '',
+              ownerName: m.upper && m.upper.name ? m.upper.name : '' });
+          }
+          pn++;
+          if (data.has_more) fstep(); else finish({ ok: true, items: fout });
+        });
+      }
+      fstep();
+      return;
+    }
+    if (action === 'add') {
+      var aitems = Array.isArray(payload.items) ? payload.items : [];
+      if (!aitems.length) { fail('没有选中要添加的视频'); return; }
+      if (!auth.csrf) { fail('缺少登录态（bili_jct），请先回到 App 打开一次「稍后再看」或本页面后再试'); return; }
+      var added = 0, afailed = 0, afails = [], aIdx = 0;
+      function anext() {
+        if (aIdx >= aitems.length) { finish({ ok: true, added: added, failed: afailed, failures: afails }); return; }
+        var it = aitems[aIdx++];
+        addToview(http, auth, it, function (e2) {
+          if (e2) { afailed++; afails.push((it && (it.title || it.bvid || it.aid)) + '：' + e2); }
+          else added++;
+          if (typeof setTimeout === 'function') setTimeout(anext, 300); else anext();
+        });
+      }
+      anext();
+      return;
+    }
+    fail('未知操作: ' + action);
+  }
+
+  function handleSettingsRequest(done, sortArg, httpClient, request) {
+    var req = (request || (typeof $request !== 'undefined' ? $request : null));
+    var url = req && typeof req.url === 'string' ? req.url : '';
+    if (isSettingsApiUrl(url)) { handleSettingsApiRequest(done, sortArg, httpClient, req); return; }
+    rememberAuthFromRequest(req);
+    var query = parseQuery(url);
     var action = query.sort;
     if (typeof action === 'string' && action !== '') {
       if (action === '__reset__' || action.toLowerCase() === 'reset') {
@@ -469,7 +1447,7 @@
         if (normalized) writeStoredSort(normalized);
       }
     }
-    var rawArg = (typeof $argument !== 'undefined') ? $argument : null;
+    var rawArg = (sortArg !== undefined) ? sortArg : ((typeof $argument !== 'undefined') ? $argument : null);
     var stored = normalizeSortType(readStoredSort());
     var argSort = normalizeSortType(readSortArgument(rawArg));
     var effective = stored || argSort || DEFAULT_SORT;
@@ -493,6 +1471,7 @@
   function handleMineRequest(done, sortArg, httpClient, request) {
     var req = request || (typeof $request !== 'undefined' ? $request : null);
     if (!req || typeof req.url !== 'string' || !isMineUrl(req.url)) { done({}); return; }
+    rememberAuthFromRequest(req);
     if (!httpClient || typeof httpClient.get !== 'function') { done({}); return; }
     var resolved = resolveSortType(sortArg);
     var fetchUrl = req.url.replace(/%6dine/i, 'mine');
@@ -715,11 +1694,45 @@
   }
 
   function finishSyncSort(payload, sortType) {
+    var removed = filterWatchedFromPayload(payload, autoRemoveEnabled());
+    if (removed.length) {
+      var sums = removed.map(toSummary);
+      recordHistory(sums, '自动移除已看');
+      cacheRemoveKeys(sums.map(itemKey));
+      runAutoRemoveDeletes(removed, function () {});
+    }
     var result = applySortToPayload(payload, sortType);
-    if (!result.ok || !result.changed) return {};
+    saveCacheFromPayloadIfComplete(payload);
+    if (!result.ok || (!result.changed && !removed.length)) return {};
     console.log(LOG_PREFIX + (SORT_LABEL[sortType] || sortType) +
       ' (' + sortType + ')，已重排 ' + result.count + ' 条');
     return { body: JSON.stringify(payload) };
+  }
+
+  /**
+   * 运行时会话里统一用它输出列表响应：自动移除已看（含等待服务端删除完成）、
+   * 排序、缓存完整列表，然后调用 done。
+   */
+  function emitPayload(payload, sortType, done, metaNote) {
+    var removed = filterWatchedFromPayload(payload, autoRemoveEnabled());
+    var result = applySortToPayload(payload, sortType);
+    if (!result.ok) { done({}); return; }
+    var changed = result.changed || removed.length > 0;
+    if (removed.length) {
+      var sums = removed.map(toSummary);
+      recordHistory(sums, '自动移除已看');
+      cacheRemoveKeys(sums.map(itemKey));
+    }
+    saveCacheFromPayloadIfComplete(payload);
+    if (!changed) { done({}); return; }
+    console.log(LOG_PREFIX + (SORT_LABEL[sortType] || sortType) + ' (' + sortType + ')' +
+      (metaNote ? '，' + metaNote : '') + '，已重排 ' + result.count + ' 条');
+    if (removed.length) {
+      var text = JSON.stringify(payload);
+      runAutoRemoveDeletes(removed, function () { done({ body: text }); });
+    } else {
+      done({ body: JSON.stringify(payload) });
+    }
   }
 
   /** 异步路径：首次请求 App 列表时拉齐所有分页再整体排序 */
@@ -728,6 +1741,8 @@
     if (!response) { done({}); return; }
     var request = (typeof $request !== 'undefined' && $request) ? $request : null;
     var url = request && typeof request.url === 'string' ? request.url : '';
+    rememberAuthFromRequest(request);
+    if (isAppV2ListUrl(url) && isFirstPageRequest(url)) storeWrite(LIST_URL_KEY, url);
     var body = response.body;
     if (typeof body !== 'string' || body.length === 0) { done({}); return; }
 
@@ -759,8 +1774,9 @@
 
     var resolved = resolveSortType(rawArg);
     var sortType = resolved.sortType;
+    var autoOn = autoRemoveEnabled();
 
-    var canFetch = isAppV2ListUrl(url) && isFirstPageRequest(url) && sortType !== DEFAULT_SORT &&
+    var canFetch = isAppV2ListUrl(url) && isFirstPageRequest(url) && (sortType !== DEFAULT_SORT || autoOn) &&
       payload && payload.data && Array.isArray(payload.data.list) && payload.data.has_more && payload.data.next_key &&
       parseQuery(url).access_key &&
       typeof $httpClient !== 'undefined' && $httpClient && typeof $httpClient.get === 'function';
@@ -774,30 +1790,24 @@
             if (called) return;
             called = true;
             if (!err && meta && meta.complete) {
-              var r = applySortToPayload(fullPayload, sortType);
-              if (r.ok && r.changed) {
-                console.log(LOG_PREFIX + (SORT_LABEL[sortType] || sortType) + ' (' + sortType + ')，已合并 '
-                  + meta.pages + ' 个后续分页共 ' + r.count + ' 条并整体重排');
-                done({ body: JSON.stringify(fullPayload) });
-              } else {
-                done({});
-              }
+              emitPayload(fullPayload, sortType, done, '已合并 ' + meta.pages + ' 个后续分页共 ' +
+                fullPayload.data.list.length + ' 条');
             } else {
-              console.log(LOG_PREFIX + '全量拉取失败（' + (err || '未取得全部分页') + '），仅排序当前页 '
+              console.log(LOG_PREFIX + '全量拉取失败（' + (err || '未取得全部分页') + '），仅处理当前页 '
                 + payload.data.list.length + ' 条');
-              done(finishSyncSort(payload, sortType));
+              emitPayload(payload, sortType, done, '仅处理当前页');
             }
           });
       } catch (e) {
         if (!called) {
           called = true;
-          console.log(LOG_PREFIX + '全量拉取异常（' + String(e && e.message ? e.message : e) + '），仅排序当前页');
-          done(finishSyncSort(payload, sortType));
+          console.log(LOG_PREFIX + '全量拉取异常（' + String(e && e.message ? e.message : e) + '），仅处理当前页');
+          emitPayload(payload, sortType, done, '仅处理当前页');
         }
       }
       return;
     }
-    done(finishSyncSort(payload, sortType));
+    emitPayload(payload, sortType, done, '');
   }
 
   /**
@@ -873,7 +1883,42 @@
       htmlEscape: htmlEscape,
       buildSettingsHtml: buildSettingsHtml,
       handleSettingsRequest: handleSettingsRequest,
-      handleMineRequest: handleMineRequest
+      handleMineRequest: handleMineRequest,
+      SETTINGS_API_URI: SETTINGS_API_URI,
+      SETTINGS_API_URL_RE: SETTINGS_API_URL_RE,
+      isSettingsApiUrl: isSettingsApiUrl,
+      handleSettingsApiRequest: handleSettingsApiRequest,
+      sendSettingsJson: sendSettingsJson,
+      storeRead: storeRead,
+      storeWrite: storeWrite,
+      getHeader: getHeader,
+      parseCookies: parseCookies,
+      loadAuth: loadAuth,
+      rememberAuthFromRequest: rememberAuthFromRequest,
+      toSummary: toSummary,
+      itemKey: itemKey,
+      isWatchedItem: isWatchedItem,
+      loadHistory: loadHistory,
+      saveHistory: saveHistory,
+      recordHistory: recordHistory,
+      removeHistoryKey: removeHistoryKey,
+      loadCacheItems: loadCacheItems,
+      saveCache: saveCache,
+      cacheRemoveKeys: cacheRemoveKeys,
+      filterWatchedFromPayload: filterWatchedFromPayload,
+      autoRemoveEnabled: autoRemoveEnabled,
+      fetchFullList: fetchFullList,
+      apiCall: apiCall,
+      deleteToview: deleteToview,
+      addToview: addToview,
+      emitPayload: emitPayload,
+      DEFAULT_EXPORT_TPL: DEFAULT_EXPORT_TPL,
+      AUTO_REMOVE_KEY: AUTO_REMOVE_KEY,
+      HISTORY_KEY: HISTORY_KEY,
+      CACHE_KEY: CACHE_KEY,
+      LIST_URL_KEY: LIST_URL_KEY,
+      AUTH_KEY: AUTH_KEY,
+      EXPORT_TPL_KEY: EXPORT_TPL_KEY
     };
   }
 
@@ -887,13 +1932,13 @@
     };
     try {
       if (typeof $response === 'undefined' && typeof $request !== 'undefined' && typeof $request.url === 'string') {
-        if (isSettingsUrl($request.url)) {
+        var loonRequestArg = (typeof $argument !== 'undefined') ? $argument : null;
+        var loonHttpClient = (typeof $httpClient !== 'undefined') ? $httpClient : null;
+        if (isSettingsUrl($request.url) || isSettingsApiUrl($request.url)) {
           // 设置页：request 阶段本地响应，不访问网络
-          handleSettingsRequest(loonFinish);
+          handleSettingsRequest(loonFinish, loonRequestArg, loonHttpClient, $request);
         } else if (isMineUrl($request.url)) {
           // 我的页：request 阶段自行拉取原始响应，注入入口后本地响应
-          var loonRequestArg = (typeof $argument !== 'undefined') ? $argument : null;
-          var loonHttpClient = (typeof $httpClient !== 'undefined') ? $httpClient : null;
           handleMineRequest(loonFinish, loonRequestArg, loonHttpClient, $request);
         }
       } else if (typeof $response !== 'undefined') {

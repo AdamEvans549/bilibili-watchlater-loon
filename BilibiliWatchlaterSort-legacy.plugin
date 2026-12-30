@@ -1,5 +1,5 @@
 #!name = B站稍后再看排序（旧版 Loon）
-#!desc = BilibiliWatchlaterPlus 排序规则的 Loon 移植版（旧版 Script 语法），适用于 Loon 3.5.1 (982) 及以下。仅重排稍后再看列表响应（「我的」页内嵌入口需要新版语法插件）。
+#!desc = BilibiliWatchlaterPlus 排序规则的 Loon 移植版（旧版 Script 语法），适用于 Loon 3.5.1 (982) 及以下。仅重排稍后再看列表响应；「我的」页内嵌入口、自动移除已看、导出、批量添加、移除记录等增强功能需要新版插件。
 #!author = AdamEvans
 #!homepage = https://github.com/AdamEvans549/bilibili-watchlater-loon
 #!date = 2026-12-30

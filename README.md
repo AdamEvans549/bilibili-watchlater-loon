@@ -8,6 +8,13 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 
 另外，新版插件会在 B 站 App「我的」页 →「更多服务」首位加入 **稍后再看排序 · 当前排序方式** 入口；点开是由脚本本地响应的排序设置页，可直接切换 12 种排序或恢复跟随插件参数，选择保存在 Loon 本机持久化存储中。
 
+设置页还提供原版油猴脚本的几个实用功能（仅新版插件）：
+
+- **管理**：自动移除已看开关（加载列表时把 `progress<0` 的已看完条目过滤掉，并用 App 请求里的登录 Cookie 调用 `toview/del` 从服务器移除；未拿到登录态时只在本机列表隐藏并写日志）、清除已看完（`del {viewed:true}`）、清空稍后再看（`clear`）、勾选单条或批量移除；
+- **导出**：按自定义模板（默认 `https://www.bilibili.com/video/${ITEM.bvid}`，支持 `${ITEM.title}`/`${ITEM.bvid}`/`${ITEM.aid}` 等字段）生成文本或 JSON，并复制到剪贴板；拉取列表失败时回退到上次缓存的完整列表；
+- **批量添加**：选择收藏夹 → 加载视频（关键词筛选）→ 勾选后批量加入稍后再看；
+- **移除记录**：自动移除已看、清除已看完、清空、手动移除的条目会记录在本机（最多 300 条），支持单条/全部恢复与清空记录。
+
 ## 文件清单
 
 | 文件 | 说明 |
@@ -75,7 +82,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 
 ## 覆盖的接口
 
-只匹配稍后再看**列表**接口（`/add`、`/del`、`/clear` 等不会被处理）：
+响应脚本只匹配稍后再看**列表**接口（`/add`、`/del`、`/clear` 等不会被排序脚本处理）：
 
 - `GET https://api.bilibili.com/x/v2/history/toview`（App / 旧版网页，返回完整列表）
 - `GET https://app.bilibili.com/x/v2/history/toview`
@@ -83,6 +90,8 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 - `GET https://api.bilibili.com/x/v2/history/toview/v2/list`（新版 App「稍后再看」接口，分页，每页约 50 条）
 
 脚本只处理返回 JSON（且包含 `data.list`）的响应；若某个网页接口实际返回 HTML 页面则原样放行。
+
+请求脚本另外处理三个本地地址（不发往网络）：设置页 `https://api.bilibili.com/__watchlater_sort__`、设置页内部 API `/__watchlater_sort__/api`，以及「我的」页 `app.bilibili.com/x/v2/account/mine`（及 `%6dine` 变体）。
 
 `$argument` 读取插件参数 `sort`（对象、`sort=xxx` 字符串、JSON 字符串或裸排序名均可）；无法识别的排序名回退到「默认」，并在 Loon 日志输出提示。
 
@@ -94,6 +103,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
    （若后台翻页失败，会看到 `全量拉取失败（…），仅排序当前页 N 条`）
 3. 未改选「默认」等顺序未变化的场景，脚本原样放行，不产生日志。
 4. 我的页入口验证：打开 B 站 App「我的」页，在「更多服务」第一行应看到 `稍后再看排序 · <当前排序名>`（默认安装后为插件参数，例如「时长↓」）；点击应打开本地设置页，当前项高亮，点选其它排序后返回我的页刷新，标题随之变化；进入稍后再看列表即按新排序显示。
+5. 增强功能日志：自动移除成功时会出现 `自动移除已看：<标题>`；缺少登录态时会出现 `自动移除：缺少登录态，仅从本次列表隐藏 N 条（未从服务器移除）`；设置页操作的结果都会以 JSON 形式回显在页面提示中。
 
 ## 限制与注意
 
@@ -106,6 +116,9 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 - 如果刷新列表后日志里始终没有命中记录，请依次确认：插件已启用、MITM 已开启且根证书已信任、该 B 站客户端确实请求了上述接口（非列表接口或其它私有接口不会命中）。
 - 越狱/巨魔等非标准环境未测试；已在真机 iOS Loon 3.5.5 (1037) + B站 App（iPhone）实测：抓包确认 `api.bilibili.com/x/v2/history/toview/v2/list` 的响应被改写，`responseBodyModified=true`，选择「时长↓」后返回列表中 50 条视频的 `duration` 严格降序（30418, 5405, 3383, 3284, …）。
 - 我的页入口依赖插件在请求阶段自己拉取原始 `account/mine` 数据并返回本地响应：如果同一请求被其它插件的 request script 先截获、去广告插件更新了 mine 清理逻辑、或 B 站 App 改变「我的」页接口结构，入口可能需要同步调整；如果原始响应拉取失败会回退为原页面（无入口）。实测 Loon 3.5.5 (1037) + 已启用的「哔哩哔哩去广告」插件下，入口正常显示在「更多服务」首位并可打开设置页。
+- 自动移除/清除/恢复/批量添加等会修改 B 站服务器数据的操作依赖从 App 请求头里收集到的登录态（Cookie 中的 `bili_jct` 作为 csrf）；先回 App 打开一次「我的」或「稍后再看」页面即可完成收集。设置页的本地 API 与请求处理使用 Loon 新版 `request` 脚本语法（含 `requires_body=true` 读取 POST body），旧版 legacy 插件不支持这些增强功能，只保留排序。
+- 自动移除与原油猴脚本不同：油猴脚本在「打开稍后再看视频」时移除；Loon 只改写列表响应，因此这里改为「每次加载稍后再看列表时」过滤已看完条目并调用删除接口（需在设置页打开开关）。删除接口失败时条目仍会在本次列表隐藏，并在日志中记录失败原因；部分条目若缺少 `aid` 会改用 `bvid` 调用。
+- 列表加载/批量删除/翻页共用插件的 `timeout=20` 秒；列表很长（接近 20 页 / 2000 条上限）或网络很慢时，可能在超时前无法完成全量拉取或逐条删除，脚本会尽可能返回已处理的结果。
 
 ## 本地测试
 
@@ -115,7 +128,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 node tests/sort.test.js
 ```
 
-覆盖：显示名/内部键归一、`$argument` 各种格式解析、URL 匹配、12 种排序结果、缺失字段容错、错误码/非 JSON/未知排序名安全放行、用 `vm` 模拟 Loon 运行时验证改写 body 与单次 `$done` 调用、网页 `/toview/web` 与 App `/toview/v2/list` 分页接口重排并保留分页字段、查询串解析与翻页 URL 构造、首次请求自动拉齐所有分页合并去重后整体排序、翻页失败回退当前页、后续分页/默认排序/非 App 接口不触发翻页、新旧插件文件 URL 正则覆盖 App 接口、候选排序名识别、我的页 `sections_v2` 注入与去广告清理复刻、我的页 response 变体注入、持久化排序优先级、设置页本地 HTML 与写入/重置、我的页 request script 拉取原始响应并本地返回（含失败/非 JSON/报错/无客户端时原样放行）。共 24 项，全部通过。
+覆盖：显示名/内部键归一、`$argument` 各种格式解析、URL 匹配、12 种排序结果、缺失字段容错、错误码/非 JSON/未知排序名安全放行、用 `vm` 模拟 Loon 运行时验证改写 body 与单次 `$done` 调用、网页 `/toview/web` 与 App `/toview/v2/list` 分页接口重排并保留分页字段、查询串解析与翻页 URL 构造、首次请求自动拉齐所有分页合并去重后整体排序、翻页失败回退当前页、后续分页/默认排序/非 App 接口不触发翻页、新旧插件文件 URL 正则覆盖 App 接口、候选排序名识别、我的页 `sections_v2` 注入与去广告清理复刻、我的页 response 变体注入、持久化排序优先级、设置页本地 HTML 与写入/重置、我的页 request script 拉取原始响应并本地返回（含失败/非 JSON/报错/无客户端时原样放行）、登录态收集与解析、自动移除已看（含缺登录态只隐藏）、设置 API 的 state/自动移除/模板/历史/移除已看完/清空/手动移除/恢复/导出回退缓存/收藏夹分页/批量添加/缺登录态报错、设置页正则覆盖本地 API 且带 `requires_body`、设置页内嵌脚本语法检查。共 33 项，全部通过。
 
 ## 参考
 

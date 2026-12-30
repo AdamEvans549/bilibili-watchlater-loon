@@ -1,5 +1,5 @@
 #!name = B站稍后再看排序
-#!desc = 对 Bilibili 稍后再看列表按原版油猴脚本 (BilibiliWatchlaterPlus) 的规则排序：时长 / 发布 / 进度 / UP主 / 标题，以及添加顺序倒序；并可在 App 的「我的」页添加排序设置入口（更多服务 → 稍后再看排序）。仅修改本机收到的列表响应，不修改服务器数据。
+#!desc = 对 Bilibili 稍后再看列表按原版油猴脚本 (BilibiliWatchlaterPlus) 的规则排序（时长 / 发布 / 进度 / UP主 / 标题及倒序），支持自动移除已看、清除已看完、导出列表、移除记录/恢复、批量添加管理器。「我的」页可进入设置入口。
 #!author = AdamEvans
 #!homepage = https://github.com/AdamEvans549/bilibili-watchlater-loon
 #!date = 2026-12-30
@@ -25,7 +25,7 @@
 sort = select,"默认","默认↓","时长","时长↓","发布","发布↓","进度","进度↓","UP主","UP主↓","标题","标题↓",type=string,tag=排序方式,desc=与原版一致的排序规则：默认=添加顺序，↓=倒序；可在 App「我的」页的“稍后再看排序”入口里临时切换（优先于这里）。修改后重新进入或刷新稍后再看列表生效
 
 [Script]
-request if ${url} ~= /^https?:\/\/api\.bilibili\.com\/__watchlater_sort__\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="稍后再看排序设置", timeout=20
+request if ${url} ~= /^https?:\/\/api\.bilibili\.com\/__watchlater_sort__(?:\/api)?\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="稍后再看排序设置", timeout=20, requires_body=true
 request if ${url} ~= /^https?:\/\/app\.bilibili\.com\/x\/v2\/account\/(?:mine|%6dine)\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="我的页排序入口", timeout=20
 response if ${url} ~= /^https?:\/\/(?:api|app)\.bilibili\.com\/x\/v2\/history\/toview(?:\/web|\/v2\/list)?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="B站稍后再看排序", timeout=20, requires_body=true
 
