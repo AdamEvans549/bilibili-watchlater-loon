@@ -550,8 +550,11 @@ test('设置页: request script 返回本地 HTML，选择/重置写入 persiste
 test('我的页 RE: 过滤/直通逻辑', function () {
   assert.strictEqual(api.isMineUrl('https://app.bilibili.com/x/v2/account/mine?access_key=x'), true);
   assert.strictEqual(api.isMineUrl('https://app.bilibili.com/x/v2/account/%6dine?access_key=x'), true);
+  assert.strictEqual(api.isMineUrl('https://app.bilibili.com/x/v2/account/mine/ipad?access_key=x'), true);
+  assert.strictEqual(api.isMineUrl('https://app.bilibili.com/x/v2/account/%6dine/ipad?access_key=x'), true);
   assert.strictEqual(api.isMineUrl('https://api.bilibili.com/x/v2/account/mine?access_key=x'), false);
   assert.strictEqual(api.isMineUrl('https://app.bilibili.com/x/v2/account/mine2'), false);
+  assert.strictEqual(api.isMineUrl('https://app.bilibili.com/x/v2/account/mine/ipadx'), false);
   assert.strictEqual(api.isSettingsUrl('https://api.bilibili.com/__watchlater_sort__?sort=vTitle'), true);
   assert.strictEqual(api.isSettingsUrl('https://api.bilibili.com/__watchlater_sort__x'), false);
   assert.strictEqual(api.isTargetUrl('https://app.bilibili.com/x/v2/account/mine?access_key=x'), false);
@@ -597,6 +600,106 @@ test('我的页 request script: 自行拉取原始 mine 并本地响应（注入
   assert.strictEqual(calls[0].headers['app-key'], 'iphone');
   assert.ok(calls[0].headers['user-agent']);
   assert.strictEqual(calls[0].headers.host, undefined);
+});
+
+test('我的页 iPad: /mine/ipad 保留 ipad_* 原结构，只在 ipad_more_sections 首位插入入口', function () {
+  function makeIpadPayload() {
+    return {
+      code: 0,
+      data: {
+        mid: 1,
+        vip_type: 2,
+        vip: { status: 1, type: 2, due_date: 1840982400000 },
+        modular_vip_section: { foo: 1 },
+        use_modular_vip_section: false,
+        ipad_section_style: 1,
+        ipad_sections: [
+          { id: 781, title: '离线缓存', uri: 'bilibili://user_center/download' },
+          { id: 782, title: '历史记录', uri: 'bilibili://user_center/history' },
+          { id: 783, title: '我的收藏', uri: 'bilibili://user_center/favourite' },
+          { id: 784, title: '稍后再看', uri: 'bilibili://user_center/watch_later' }
+        ],
+        ipad_upper_sections: [
+          { id: 785, title: '投稿', uri: '/uper/user_center/add_archive' },
+          { id: 786, title: '创作首页', uri: '/uper/homevc' }
+        ],
+        ipad_recommend_sections: [
+          { id: 789, title: '我的关注', uri: 'bilibili://user_center/myfollows' },
+          { id: 790, title: '我的消息', uri: 'bilibili://link/im_home' }
+        ],
+        ipad_more_sections: [
+          { id: 797, title: '我的客服', uri: 'bilibili://user_center/feedback', icon: 'x', mng_resource: { icon_id: 0, icon: '' }, corner_pixel: 0, biz_type: 0 },
+          { id: 1070, title: '青少年守护', uri: 'https://www.bilibili.com/h5/teenagers/home?navhide=1' },
+          { id: 798, title: '设置', uri: 'bilibili://user_center/setting' }
+        ]
+      }
+    };
+  }
+  var payload = makeIpadPayload();
+  var original = JSON.parse(JSON.stringify(payload));
+  var r = api.applyMinePayload(payload, '时长↓');
+  assert.strictEqual(r.ok, true);
+  assert.strictEqual(r.sortType, 'duration:R');
+  // 手机版字段不被强行塞入
+  assert.strictEqual(payload.data.sections_v2, undefined);
+  // 其它 ipad_* 结构与顺序原样保留
+  assert.deepStrictEqual(payload.data.ipad_sections, original.data.ipad_sections);
+  assert.deepStrictEqual(payload.data.ipad_upper_sections, original.data.ipad_upper_sections);
+  assert.deepStrictEqual(payload.data.ipad_recommend_sections, original.data.ipad_recommend_sections);
+  assert.deepStrictEqual(payload.data.vip, original.data.vip);
+  assert.deepStrictEqual(payload.data.modular_vip_section, original.data.modular_vip_section);
+  // 更多服务首位插入入口，原有条目不丢
+  var more = payload.data.ipad_more_sections;
+  assert.strictEqual(more.length, 4);
+  assert.strictEqual(more[0].id, 2831);
+  assert.strictEqual(more[0].title, '稍后再看设置');
+  assert.strictEqual(more[0].uri, 'https://api.bilibili.com/__watchlater_sort__');
+  assert.ok(/^https?:\/\//.test(more[0].icon));
+  assert.deepStrictEqual(more[0].mng_resource, { icon_id: 0, icon: '' });
+  assert.strictEqual(more[0].corner_pixel, 0);
+  assert.strictEqual(more[0].biz_type, 0);
+  assert.deepStrictEqual([more[1].id, more[2].id, more[3].id], [797, 1070, 798]);
+  // 重复调用不产生重复入口
+  api.applyMinePayload(payload, '发布↓');
+  assert.strictEqual(payload.data.ipad_more_sections.length, 4);
+  assert.strictEqual(payload.data.ipad_more_sections.filter(function (it) { return it.id === 2831; }).length, 1);
+});
+
+test('我的页 request script iPad: 自行拉取 /mine/ipad 并本地响应注入入口', function () {
+  var store = makeMockStore({});
+  var calls = [];
+  var ipadPayload = {
+    code: 0,
+    data: {
+      vip_type: 2,
+      vip: { status: 1, type: 2, due_date: 1840982400000 },
+      ipad_section_style: 1,
+      ipad_sections: [{ id: 781, title: '离线缓存', uri: 'bilibili://user_center/download' }],
+      ipad_recommend_sections: [{ id: 789, title: '我的关注' }],
+      ipad_more_sections: [{ id: 797, title: '我的客服' }, { id: 1070, title: '青少年守护' }, { id: 798, title: '设置' }]
+    }
+  };
+  var mock = {
+    get: function (opts, cb) {
+      calls.push(opts);
+      cb(null, { status: 200 }, JSON.stringify(ipadPayload));
+    }
+  };
+  var r = runLoonRequest('https://app.bilibili.com/x/v2/account/mine/ipad?access_key=x', { sort: '时长↓' }, { store: store, httpClient: mock });
+  assert.strictEqual(r.doneCalls.length, 1);
+  var resp = r.doneCalls[0].response;
+  assert.ok(resp, '应返回本地 response');
+  assert.strictEqual(resp.status, 200);
+  assert.ok(/application\/json/.test(resp.headers['Content-Type']));
+  var payload = JSON.parse(resp.body);
+  assert.strictEqual(payload.data.sections_v2, undefined);
+  assert.deepStrictEqual(payload.data.ipad_sections, ipadPayload.data.ipad_sections);
+  assert.strictEqual(payload.data.ipad_more_sections.length, 4);
+  assert.strictEqual(payload.data.ipad_more_sections[0].title, '稍后再看设置');
+  assert.strictEqual(payload.data.ipad_more_sections[0].uri, api.SETTINGS_URI);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].url, 'https://app.bilibili.com/x/v2/account/mine/ipad?access_key=x');
+  assert.ok(r.logs.join(' ').indexOf('我的页入口已注入') >= 0);
 });
 
 test('我的页 request script: 拉取失败/非 JSON/接口报错时原样放行一次', function () {
@@ -996,6 +1099,25 @@ test('插件文件: 设置页 request 规则覆盖设置页与本地 API，且�
   assert.ok(!re.test('https://api.bilibili.com/__watchlater_sort__x'));
   assert.ok(!re.test('https://api.bilibili.com/__watchlater_sort__/apix'));
   assert.ok(line.indexOf('requires_body=true') >= 0, '设置/API 规则需要读取 POST body');
+});
+
+test('插件文件: 「我的页设置入口」request 规则覆盖手机版与 iPad /mine/ipad', function () {
+  var lpx = fs.readFileSync(path.join(__dirname, '..', 'BilibiliWatchlaterSort.lpx'), 'utf8');
+  var line = lpx.split(/\r?\n/).filter(function (l) {
+    return l.indexOf('request if ${url} ~=') === 0 && l.indexOf('account\\/(?:mine|%6dine)') >= 0;
+  })[0] || '';
+  var m = line.match(/\$\{url\} ~= \/(.+?)\/i then script/);
+  assert.ok(m, '缺少我的页 request 规则');
+  var re = new RegExp(m[1], 'i');
+  [
+    'https://app.bilibili.com/x/v2/account/mine?access_key=x',
+    'https://app.bilibili.com/x/v2/account/%6dine?access_key=x',
+    'https://app.bilibili.com/x/v2/account/mine/ipad?access_key=x',
+    'https://app.bilibili.com/x/v2/account/%6dine/ipad?access_key=x'
+  ].forEach(function (u) { assert.ok(re.test(u), u); });
+  assert.ok(!re.test('https://app.bilibili.com/x/v2/account/mine/ipadx'));
+  assert.ok(!re.test('https://app.bilibili.com/x/v2/account/other'));
+  assert.ok(line.indexOf('tag="我的页设置入口"') >= 0);
 });
 
 test('设置页 HTML: 内嵌脚本语法可解析，包含 5 个功能入口', function () {
