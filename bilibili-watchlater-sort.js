@@ -105,6 +105,10 @@
   // 我的页接口：原路径 mine 会被“去广告”插件的 Response Rewrite 命中并禁用 Response Script，
   // 因此在 [Rewrite] 里把 mine 改成等价的 %6dine 以绕过它（我们脚本里复刻了它的清理逻辑）。
   var MINE_URL_RE = /^https?:\/\/app\.bilibili\.com\/x\/v2\/account\/(?:mine|%6dine|\.\/mine|\/\/mine)(?:\/ipad)?\/?(?:\?.*)?$/i;
+  // App 首页/标签栏配置接口。iPad 版必须保留原始标签（顶部 5 个 tab、底部 4 个 tab，
+  // 其中“我的”指向 bilibili://ipad_user_center/）；部分去广告插件用手机版固定标签结构
+  // 覆盖它，会把 iPad 底栏（分区/我的）改坏，导致“我的”入口消失。
+  var TAB_V2_URL_RE = /^https?:\/\/app\.bilibili\.com\/x\/resource\/show\/tab\/v2(?:\?.*)?$/i;
   var ENTRY_ITEM_ID = 2831;
   var SORT_ORDER = ['serial', 'serial:R', 'duration', 'duration:R', 'pubtime', 'pubtime:R',
     'progress', 'progress:R', 'uploader', 'uploader:R', 'vTitle', 'vTitle:R'];
@@ -694,6 +698,17 @@
 
   function isMineUrl(url) {
     return typeof url === 'string' && MINE_URL_RE.test(url);
+  }
+
+  function isTabV2Url(url) {
+    return typeof url === 'string' && TAB_V2_URL_RE.test(url);
+  }
+
+  /** 请求是否来自 iPad 版 B 站（App 的 UA 里带 model/iPad，兼容旧版带 iPad 的写法） */
+  function isIpadBilibiliRequest(request) {
+    if (!request || typeof request !== 'object') return false;
+    var ua = getHeader(request.headers, 'user-agent');
+    return /ipad/i.test(ua);
   }
 
   function isSettingsUrl(url) {
@@ -1587,6 +1602,68 @@
     }
   }
 
+  /**
+   * iPad「我的」标签修复：
+   * 去广告插件的 response.json.jq_file 会把 app.bilibili.com/x/resource/show/tab/v2
+   * 改写成 iPhone 版固定标签（底部只剩 首页/动态/我的，且“我的”指向 bilibili://user_center/），
+   * 导致 iPad 上分区/我的底栏被改坏、“我的”页点不进去，入口与设置页也就无从进入。
+   * 这里在 request 阶段拦截 iPad 的该接口：沿用原始请求头向上游取原始响应，原样本地返回，
+   * 绕开去广告插件的标签改写；非 iPad 请求直接放行，不影响手机版去广告效果。
+   */
+  function handleTabV2Request(done, httpClient, request) {
+    var req = request || (typeof $request !== 'undefined' ? $request : null);
+    if (!req || typeof req.url !== 'string' || !isTabV2Url(req.url)) { done({}); return; }
+    if (!isIpadBilibiliRequest(req)) { done({}); return; }
+    if (!httpClient || typeof httpClient.get !== 'function') { done({}); return; }
+    var called = false;
+    function finish(value) {
+      if (called) return;
+      called = true;
+      done(value);
+    }
+    try {
+      httpClient.get({ url: req.url, headers: buildPageRequestHeaders(req) }, function (err, response, body) {
+        if (err) {
+          console.log(LOG_PREFIX + 'iPad 标签栏原始响应拉取失败（' + String(err) + '），沿用原响应');
+          finish({});
+          return;
+        }
+        var status = response && (response.status !== undefined ? response.status : response.statusCode);
+        if (status !== undefined && status !== null && Number(status) !== 200) {
+          console.log(LOG_PREFIX + 'iPad 标签栏原始响应 HTTP ' + status + '，沿用原响应');
+          finish({});
+          return;
+        }
+        var text = typeof body === 'string' ? body : '';
+        var payload;
+        try {
+          payload = JSON.parse(text);
+        } catch (e) {
+          console.log(LOG_PREFIX + 'iPad 标签栏原始响应不是 JSON，沿用原响应');
+          finish({});
+          return;
+        }
+        if (!payload || typeof payload !== 'object' || (payload.code !== undefined && Number(payload.code) !== 0) ||
+            !payload.data || typeof payload.data !== 'object') {
+          console.log(LOG_PREFIX + 'iPad 标签栏原始响应异常，沿用原响应');
+          finish({});
+          return;
+        }
+        console.log(LOG_PREFIX + 'iPad 原始标签栏已保留（跳过去广告插件的手机版标签改写）');
+        finish({
+          response: {
+            status: 200,
+            headers: { 'Content-Type': 'application/json; charset=utf-8' },
+            body: JSON.stringify(payload)
+          }
+        });
+      });
+    } catch (e) {
+      console.log(LOG_PREFIX + 'iPad 标签栏请求脚本异常: ' + String(e && e.message ? e.message : e));
+      finish({});
+    }
+  }
+
   function parseQuery(url) {
     var q = {};
     if (typeof url !== 'string') return q;
@@ -1932,12 +2009,15 @@
       SETTINGS_URI: SETTINGS_URI,
       SETTINGS_URL_RE: SETTINGS_URL_RE,
       MINE_URL_RE: MINE_URL_RE,
+      TAB_V2_URL_RE: TAB_V2_URL_RE,
       SORT_ORDER: SORT_ORDER,
       DEFAULT_SECTIONS: DEFAULT_SECTIONS,
       readStoredSort: readStoredSort,
       writeStoredSort: writeStoredSort,
       resolveSortType: resolveSortType,
       isMineUrl: isMineUrl,
+      isTabV2Url: isTabV2Url,
+      isIpadBilibiliRequest: isIpadBilibiliRequest,
       isSettingsUrl: isSettingsUrl,
       buildEntryTitle: buildEntryTitle,
       buildSections: buildSections,
@@ -1946,6 +2026,7 @@
       buildSettingsHtml: buildSettingsHtml,
       handleSettingsRequest: handleSettingsRequest,
       handleMineRequest: handleMineRequest,
+      handleTabV2Request: handleTabV2Request,
       SETTINGS_API_URI: SETTINGS_API_URI,
       SETTINGS_API_URL_RE: SETTINGS_API_URL_RE,
       isSettingsApiUrl: isSettingsApiUrl,
@@ -2002,6 +2083,9 @@
         } else if (isMineUrl($request.url)) {
           // 我的页：request 阶段自行拉取原始响应，注入入口后本地响应
           handleMineRequest(loonFinish, loonRequestArg, loonHttpClient, $request);
+        } else if (isTabV2Url($request.url)) {
+          // iPad 标签栏：绕开去广告插件的手机版标签改写，保留原始底栏/顶栏
+          handleTabV2Request(loonFinish, loonHttpClient, $request);
         }
       } else if (typeof $response !== 'undefined') {
         runLoonResponse(loonFinish);

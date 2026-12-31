@@ -2,7 +2,7 @@
 #!desc = 对 Bilibili 稍后再看列表按原版油猴脚本 (BilibiliWatchlaterPlus) 的规则排序（时长 / 发布 / 进度 / UP主 / 标题及倒序），支持自动移除已看、清除已看完、导出列表、移除记录加回稍后再看/跳转视频、批量添加管理器。「我的」页可进入「稍后再看设置」入口。
 #!author = AdamEvans
 #!homepage = https://github.com/AdamEvans549/bilibili-watchlater-loon
-#!date = 2026-12-30
+#!date = 2027-01-01
 #!system = iOS,iPadOS
 #!loon_version = 3.5.1(983)
 #!tag = B站,工具
@@ -20,6 +20,9 @@
 #   “稍后再看设置”入口，直接作为本地响应返回给 App（不再进入 response 阶段）。
 #   iPad 的 /mine/ipad 响应使用 ipad_sections / ipad_more_sections 等字段，脚本会保留原结构，
 #   只在 ipad_more_sections 首位插入入口，从而避免去广告 jq 覆盖 ipad_* 导致 iPad“我的”页异常。
+#   iPad 标签栏兼容：去广告插件的 jq 还会把 app.bilibili.com/x/resource/show/tab/v2 改写成手机版
+#   固定标签（iPad 底栏“分区/我的”消失），因此对来自 iPad UA 的该接口，脚本在请求阶段自行拉取
+#   原始响应并原样返回，绕开改写；非 iPad 请求放行，手机版去广告不受影响。
 # 排序设置页同样由 request script 本地响应，不访问网络；排序选择保存在本机持久化存储，
 # 优先级：设置页选择 > 插件参数 sort > 默认（添加顺序）。
 
@@ -27,9 +30,10 @@
 sort = select,"默认","默认↓","时长","时长↓","发布","发布↓","进度","进度↓","UP主","UP主↓","标题","标题↓",type=string,tag=排序方式,desc=与原版一致的排序规则：默认=添加顺序，↓=倒序；可在 App「我的」页的“稍后再看设置”入口里临时切换（优先于这里）。修改后重新进入或刷新稍后再看列表生效
 
 [Script]
-request if ${url} ~= /^https?:\/\/api\.bilibili\.com\/__watchlater_sort__(?:\/api)?\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="稍后再看设置页", timeout=20, requires_body=true
-request if ${url} ~= /^https?:\/\/app\.bilibili\.com\/x\/v2\/account\/(?:mine|%6dine)(?:\/ipad)?\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="我的页设置入口", timeout=20
-response if ${url} ~= /^https?:\/\/(?:api|app)\.bilibili\.com\/x\/v2\/history\/toview(?:\/web|\/v2\/list)?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="B站稍后再看排序", timeout=20, requires_body=true
+request if ${url} ~= /^https?:\/\/api\.bilibili\.com\/__watchlater_sort__(?:\/api)?\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js?v=20270101", {${sort}}) with enable=true, tag="稍后再看设置页", timeout=20, requires_body=true
+request if ${url} ~= /^https?:\/\/app\.bilibili\.com\/x\/v2\/account\/(?:mine|%6dine)(?:\/ipad)?\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js?v=20270101", {${sort}}) with enable=true, tag="我的页设置入口", timeout=20
+request if ${url} ~= /^https?:\/\/app\.bilibili\.com\/x\/resource\/show\/tab\/v2(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js?v=20270101", {${sort}}) with enable=true, tag="iPad标签栏修复", timeout=20
+response if ${url} ~= /^https?:\/\/(?:api|app)\.bilibili\.com\/x\/v2\/history\/toview(?:\/web|\/v2\/list)?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js?v=20270101", {${sort}}) with enable=true, tag="B站稍后再看排序", timeout=20, requires_body=true
 
 [Mitm]
 hostname = api.bilibili.com,app.bilibili.com

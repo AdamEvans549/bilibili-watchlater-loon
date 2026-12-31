@@ -2,7 +2,7 @@
 #!desc = BilibiliWatchlaterPlus 排序规则的 Loon 移植版（旧版 Script 语法），适用于 Loon 3.5.1 (982) 及以下。仅重排稍后再看列表响应；「我的」页内嵌入口、自动移除已看、导出、批量添加、移除记录等增强功能需要新版插件。
 #!author = AdamEvans
 #!homepage = https://github.com/AdamEvans549/bilibili-watchlater-loon
-#!date = 2026-12-30
+#!date = 2027-01-01
 #!system = iOS,iPadOS
 #!tag = B站,工具
 #!type = normal
@@ -15,7 +15,7 @@
 sort = select,"默认","默认↓","时长","时长↓","发布","发布↓","进度","进度↓","UP主","UP主↓","标题","标题↓",type=string,tag=排序方式,desc=与原版一致的排序规则：默认=添加顺序，↓=倒序。修改后重新进入或刷新稍后再看列表生效
 
 [Script]
-http-response ^https?:\/\/(api|app)\.bilibili\.com\/x\/v2\/history\/toview(\/web|\/v2\/list)?(\?.*)?$ script-path=https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js, argument={sort}, requires-body=true, timeout=20, tag=B站稍后再看排序, enable=true
+http-response ^https?:\/\/(api|app)\.bilibili\.com\/x\/v2\/history\/toview(\/web|\/v2\/list)?(\?.*)?$ script-path=https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js?v=20270101, argument={sort}, requires-body=true, timeout=20, tag=B站稍后再看排序, enable=true
 
 [Mitm]
 hostname = api.bilibili.com,app.bilibili.com

@@ -53,6 +53,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
   - iPad 版（`mine/ipad`，响应使用 `ipad_sections`/`ipad_upper_sections`/`ipad_recommend_sections`/`ipad_more_sections` 等字段）：**保留原 `ipad_*` 数据结构与顺序**，只在 `ipad_more_sections` 首位插入同结构的入口条目（id 2831、`mng_resource`/`corner_pixel`/`biz_type` 字段齐全），不写入手机版的 `sections_v2`，也不套用去广告插件那套会破坏 iPad「我的」页底栏的旧 jq。
 - 之所以不用 Response Script 直接改 mine 响应：去广告插件用 Response Body Rewrite 重写 mine（含 `/mine/ipad`）的 `sections_v2` / `ipad_*`，Loon 规定 Response Body Rewrite 命中时 Response Script 不执行，且其 jq 会覆盖/破坏这些结构（iPad 上即表现为「我的」页底栏被删）。改为 request 阶段本地响应后不进入 response 阶段，去广告的 mine jq 不会生效，也无需改写 URL。
 - 如果拉取原始响应失败（网络错误/非 JSON/code≠0），脚本会 `$done({})` 原样放行，App 会按原逻辑加载页面（只是没有排序入口，不影响使用）并输出日志。
+- iPad 标签栏兼容：部分去广告插件（如「哔哩哔哩去广告」的 `tab/v2` jq）会把 `app.bilibili.com/x/resource/show/tab/v2` 改写成手机版固定标签（顶部「推荐/热门/动画/影视/直播」、底部只剩「首页/动态/我的」），而 iPad 原版标签是顶部「直播/推荐/热门/追番/影视」、底部「首页/分区/动态/我的」；改写后底部「分区/我的」消失，导致 iPad 无法进入我的页。新版插件在 request 阶段拦截带 iPad UA 的 `x/resource/show/tab/v2`，用原请求头向上游拉取原始响应并原样本地返回，绕开该改写；iPhone / 非 iPad UA 请求直接放行，手机版去广告不受影响。
 - 设置页由 request script 本地响应 `https://api.bilibili.com/__watchlater_sort__`，不访问网络；设置入口图标沿用「稍后再看」的图标，id 为 2831。
 - 该功能需要新版插件（Loon 3.5.1 (983) 及以上）；旧版 legacy 插件仍只有排序、没有内嵌入口。
 
@@ -93,7 +94,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 
 脚本只处理返回 JSON（且包含 `data.list`）的响应；若某个网页接口实际返回 HTML 页面则原样放行。
 
-请求脚本另外处理三个本地地址（不发往网络）：设置页 `https://api.bilibili.com/__watchlater_sort__`、设置页内部 API `/__watchlater_sort__/api`，以及「我的」页 `app.bilibili.com/x/v2/account/mine`（及 `%6dine` 变体、`/mine/ipad` 与 `/%6dine/ipad` 变体）。
+请求脚本另外处理：设置页 `https://api.bilibili.com/__watchlater_sort__`、设置页内部 API `/__watchlater_sort__/api`（两者本地响应、不发往网络），「我的」页 `app.bilibili.com/x/v2/account/mine`（及 `%6dine` 变体、`/mine/ipad` 与 `/%6dine/ipad` 变体，脚本自行拉取原始响应后本地返回），以及 iPad UA 的标签栏配置接口 `app.bilibili.com/x/resource/show/tab/v2`（脚本拉取原始响应后本地原样返回，iPhone 请求放行）。插件中的脚本 URL 带有 `?v=` 版本参数用于刷新 Loon 脚本缓存。
 
 `$argument` 读取插件参数 `sort`（对象、`sort=xxx` 字符串、JSON 字符串或裸排序名均可）；无法识别的排序名回退到「默认」，并在 Loon 日志输出提示。
 
@@ -130,7 +131,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 node tests/sort.test.js
 ```
 
-覆盖：显示名/内部键归一、`$argument` 各种格式解析、URL 匹配、12 种排序结果、缺失字段容错、错误码/非 JSON/未知排序名安全放行、用 `vm` 模拟 Loon 运行时验证改写 body 与单次 `$done` 调用、网页 `/toview/web` 与 App `/toview/v2/list` 分页接口重排并保留分页字段、查询串解析与翻页 URL 构造、首次请求自动拉齐所有分页合并去重后整体排序、翻页失败回退当前页、后续分页/默认排序/非 App 接口不触发翻页、新旧插件文件 URL 正则覆盖 App 接口、候选排序名识别、我的页 `sections_v2` 注入与去广告清理复刻、我的页 response 变体注入、持久化排序优先级、设置页本地 HTML 与写入/重置、我的页 request script 拉取原始响应并本地返回（含失败/非 JSON/报错/无客户端时原样放行）、iPad `/mine/ipad` 保留 `ipad_*` 原结构只在 `ipad_more_sections` 首位注入入口、iPad request script 本地响应注入、登录态收集与解析、自动移除已看（含缺登录态只隐藏）、设置 API 的 state/自动移除/模板/历史/移除已看完/清空/手动移除/恢复/单条删除移除记录/导出回退缓存/收藏夹分页/批量添加/缺登录态报错、设置页正则覆盖本地 API 且带 `requires_body`、我的页 request 规则覆盖 iPhone 与 iPad 路径、设置页内嵌脚本语法检查（含固定入口名、移除记录「加回稍后再看」「删除」按钮与视频跳转链接）。共 37 项，全部通过。
+覆盖：显示名/内部键归一、`$argument` 各种格式解析、URL 匹配、12 种排序结果、缺失字段容错、错误码/非 JSON/未知排序名安全放行、用 `vm` 模拟 Loon 运行时验证改写 body 与单次 `$done` 调用、网页 `/toview/web` 与 App `/toview/v2/list` 分页接口重排并保留分页字段、查询串解析与翻页 URL 构造、首次请求自动拉齐所有分页合并去重后整体排序、翻页失败回退当前页、后续分页/默认排序/非 App 接口不触发翻页、新旧插件文件 URL 正则覆盖 App 接口、候选排序名识别、我的页 `sections_v2` 注入与去广告清理复刻、我的页 response 变体注入、持久化排序优先级、设置页本地 HTML 与写入/重置、我的页 request script 拉取原始响应并本地返回（含失败/非 JSON/报错/无客户端时原样放行）、iPad `/mine/ipad` 保留 `ipad_*` 原结构只在 `ipad_more_sections` 首位注入入口、iPad request script 本地响应注入、iPad 标签栏 `tab/v2` 识别与 iPad UA 判定、iPad 请求拉取原始标签栏并本地原样响应、非 iPad/拉取失败/非 JSON/code≠0 时放行、iPad 标签栏 request 规则与脚本 URL 版本号、登录态收集与解析、自动移除已看（含缺登录态只隐藏）、设置 API 的 state/自动移除/模板/历史/移除已看完/清空/手动移除/恢复/单条删除移除记录/导出回退缓存/收藏夹分页/批量添加/缺登录态报错、设置页正则覆盖本地 API 且带 `requires_body`、我的页 request 规则覆盖 iPhone 与 iPad 路径、设置页内嵌脚本语法检查（含固定入口名、移除记录「加回稍后再看」「删除」按钮与视频跳转链接）。共 41 项，全部通过。
 
 ## 参考
 
