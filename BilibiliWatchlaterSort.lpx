@@ -12,12 +12,14 @@
 # 排序脚本由 Loon 从 HTTPS 地址下载执行；如需自托管，把下方 script(...) 中的 URL
 # 替换成自己上传的 bilibili-watchlater-sort.js 地址即可（保持内容一致）。
 #
-# 内嵌入口原理（与“哔哩哔哩去广告”插件的“我的”页 jq 改写兼容）：
-#   去广告插件用 Response Body Rewrite 重写 app.bilibili.com/x/v2/account/mine 的
+# 内嵌入口原理（与“哔哩哔哩去广告”插件的“我的”页 jq 改写兼容，iPhone 与 iPad 均支持）：
+#   去广告插件用 Response Body Rewrite 重写 app.bilibili.com/x/v2/account/mine（含 /mine/ipad）的
 #   sections_v2；Loon 规定 Response Body Rewrite 命中时 Response Script 不执行，
 #   而且它的 jq 会覆盖 sections_v2。所以这里改为在 Request 阶段用脚本自行向上游拉取
 #   原始 mine 数据，复刻去广告插件的清理逻辑、重建 sections_v2 并插入
 #   “稍后再看设置”入口，直接作为本地响应返回给 App（不再进入 response 阶段）。
+#   iPad 的 /mine/ipad 响应使用 ipad_sections / ipad_more_sections 等字段，脚本会保留原结构，
+#   只在 ipad_more_sections 首位插入入口，从而避免去广告 jq 覆盖 ipad_* 导致 iPad“我的”页异常。
 # 排序设置页同样由 request script 本地响应，不访问网络；排序选择保存在本机持久化存储，
 # 优先级：设置页选择 > 插件参数 sort > 默认（添加顺序）。
 
@@ -26,7 +28,7 @@ sort = select,"默认","默认↓","时长","时长↓","发布","发布↓","�
 
 [Script]
 request if ${url} ~= /^https?:\/\/api\.bilibili\.com\/__watchlater_sort__(?:\/api)?\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="稍后再看设置页", timeout=20, requires_body=true
-request if ${url} ~= /^https?:\/\/app\.bilibili\.com\/x\/v2\/account\/(?:mine|%6dine)\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="我的页设置入口", timeout=20
+request if ${url} ~= /^https?:\/\/app\.bilibili\.com\/x\/v2\/account\/(?:mine|%6dine)(?:\/ipad)?\/?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="我的页设置入口", timeout=20
 response if ${url} ~= /^https?:\/\/(?:api|app)\.bilibili\.com\/x\/v2\/history\/toview(?:\/web|\/v2\/list)?(?:\?.*)?$/i then script("https://raw.githubusercontent.com/AdamEvans549/bilibili-watchlater-loon/main/bilibili-watchlater-sort.js", {${sort}}) with enable=true, tag="B站稍后再看排序", timeout=20, requires_body=true
 
 [Mitm]

@@ -104,7 +104,7 @@
   var SETTINGS_API_URL_RE = /^https?:\/\/api\.bilibili\.com\/__watchlater_sort__\/api\/?(?:\?.*)?$/i;
   // 我的页接口：原路径 mine 会被“去广告”插件的 Response Rewrite 命中并禁用 Response Script，
   // 因此在 [Rewrite] 里把 mine 改成等价的 %6dine 以绕过它（我们脚本里复刻了它的清理逻辑）。
-  var MINE_URL_RE = /^https?:\/\/app\.bilibili\.com\/x\/v2\/account\/(?:mine|%6dine|\.\/mine|\/\/mine)\/?(?:\?.*)?$/i;
+  var MINE_URL_RE = /^https?:\/\/app\.bilibili\.com\/x\/v2\/account\/(?:mine|%6dine|\.\/mine|\/\/mine)(?:\/ipad)?\/?(?:\?.*)?$/i;
   var ENTRY_ITEM_ID = 2831;
   var SORT_ORDER = ['serial', 'serial:R', 'duration', 'duration:R', 'pubtime', 'pubtime:R',
     'progress', 'progress:R', 'uploader', 'uploader:R', 'vTitle', 'vTitle:R'];
@@ -737,10 +737,25 @@
     return sections;
   }
 
+  /** iPad「我的」页入口条目（结构与 ipad_more_sections 里的原始条目一致） */
+  function buildIpadEntry(sortType) {
+    return {
+      id: ENTRY_ITEM_ID,
+      title: buildEntryTitle(sortType),
+      uri: SETTINGS_URI,
+      icon: 'http://i0.hdslb.com/bfs/feed-admin/928ba9f559b02129e51993efc8afe95014edec94.png',
+      mng_resource: { icon_id: 0, icon: '' },
+      corner_pixel: 0,
+      biz_type: 0
+    };
+  }
+
   /**
    * 处理「我的」页接口响应：
-   * 1) 复刻“去广告”插件 mine jq 的清理逻辑（绕过它后页面观感保持不变）；
-   * 2) 重建 sections_v2，并在“更多服务”首位插入“稍后再看设置”入口。
+   * - 手机版：复刻“去广告”插件 mine jq 的清理逻辑，重建 sections_v2，
+   *   并在“更多服务”首位插入“稍后再看设置”入口；
+   * - iPad 版（/account/mine/ipad，响应带 ipad_* 字段）：保留原 ipad_* 数据结构，
+   *   只在 ipad_more_sections 首位插入入口，绝不把 ipad_* 覆盖成手机版结构。
    */
   function applyMinePayload(payload, sortArg) {
     if (!payload || typeof payload !== 'object') {
@@ -754,6 +769,17 @@
       return { ok: false, reason: '响应中没有 data' };
     }
     var sortType = normalizeSortType(readSortArgument(sortArg)) || DEFAULT_SORT;
+    var isIpad = Array.isArray(data.ipad_sections) || Array.isArray(data.ipad_more_sections) ||
+      Array.isArray(data.ipad_recommend_sections) || data.ipad_section_style !== undefined;
+    if (isIpad) {
+      var oldMore = Array.isArray(data.ipad_more_sections) ? data.ipad_more_sections : [];
+      var newMore = [buildIpadEntry(sortType)];
+      for (var n = 0; n < oldMore.length; n++) {
+        if (oldMore[n] && oldMore[n].id !== ENTRY_ITEM_ID) newMore.push(oldMore[n]);
+      }
+      data.ipad_more_sections = newMore;
+      return { ok: true, changed: true, sortType: sortType };
+    }
     delete data.answer;
     delete data.live_tip;
     delete data.vip_section;

@@ -6,7 +6,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 
 原理：Loon 通过 MITM 读取 B 站稍后再看列表接口的响应 JSON，按所选规则重排 `data.list` 后交还给 App / 网页，只影响本机显示顺序，不改动 B 站服务器数据。对 App 的分页接口 `/toview/v2/list`，排序方式不是「默认」时脚本会用同一登录态在后台自动拉完后续分页，合并全部条目后**整体排序**并一次性返回（`has_more=false`）；拉取失败则自动回退为只排当前页。
 
-另外，新版插件会在 B 站 App「我的」页 →「更多服务」首位加入固定名 **稍后再看设置** 入口；点开是由脚本本地响应的设置页，可直接切换 12 种排序或恢复跟随插件参数，选择保存在 Loon 本机持久化存储中。
+另外，新版插件会在 B 站 App「我的」页 →「更多服务」首位加入固定名 **稍后再看设置** 入口（iPhone 与 iPad 的「我的」页均支持）；点开是由脚本本地响应的设置页，可直接切换 12 种排序或恢复跟随插件参数，选择保存在 Loon 本机持久化存储中。
 
 设置页还提供原版油猴脚本的几个实用功能（仅新版插件）：
 
@@ -48,8 +48,10 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 
 ### 「我的」页内嵌入口的兼容说明
 
-- 新版插件用 **request script** 拦截 `app.bilibili.com/x/v2/account/mine`：脚本先用 `$httpClient` 向 B 站拉取原始响应，按「哔哩哔哩去广告」插件 mine jq 的同一套清理逻辑处理（删除 `answer`/`live_tip`/`vip_section*`/`modular_vip_section`、置 `vip_type=2`、补全会员状态、重建 4 个入口 + 推荐服务 + 更多服务 3 段 `sections_v2`），再在「更多服务」首位插入排序入口，最后以本地响应返回给 App。
-- 之所以不用 Response Script 直接改 mine 响应：去广告插件用 Response Body Rewrite 重写 mine 的 `sections_v2`，Loon 规定 Response Body Rewrite 命中时 Response Script 不执行，且其 jq 会覆盖 `sections_v2`。改为 request 阶段本地响应后不进入 response 阶段，不会被覆盖，也无需改写 URL。
+- 新版插件用 **request script** 拦截 `app.bilibili.com/x/v2/account/mine` 及 `app.bilibili.com/x/v2/account/mine/ipad`：脚本先用 `$httpClient` 向 B 站拉取原始响应，再按设备结构处理并返回本地响应给 App。
+  - 手机版（`mine` / `%6dine`）：按「哔哩哔哩去广告」插件 mine jq 的同一套清理逻辑处理（删除 `answer`/`live_tip`/`vip_section*`/`modular_vip_section`、置 `vip_type=2`、补全会员状态、重建 4 个入口 + 推荐服务 + 更多服务 3 段 `sections_v2`），再在「更多服务」首位插入排序入口。
+  - iPad 版（`mine/ipad`，响应使用 `ipad_sections`/`ipad_upper_sections`/`ipad_recommend_sections`/`ipad_more_sections` 等字段）：**保留原 `ipad_*` 数据结构与顺序**，只在 `ipad_more_sections` 首位插入同结构的入口条目（id 2831、`mng_resource`/`corner_pixel`/`biz_type` 字段齐全），不写入手机版的 `sections_v2`，也不套用去广告插件那套会破坏 iPad「我的」页底栏的旧 jq。
+- 之所以不用 Response Script 直接改 mine 响应：去广告插件用 Response Body Rewrite 重写 mine（含 `/mine/ipad`）的 `sections_v2` / `ipad_*`，Loon 规定 Response Body Rewrite 命中时 Response Script 不执行，且其 jq 会覆盖/破坏这些结构（iPad 上即表现为「我的」页底栏被删）。改为 request 阶段本地响应后不进入 response 阶段，去广告的 mine jq 不会生效，也无需改写 URL。
 - 如果拉取原始响应失败（网络错误/非 JSON/code≠0），脚本会 `$done({})` 原样放行，App 会按原逻辑加载页面（只是没有排序入口，不影响使用）并输出日志。
 - 设置页由 request script 本地响应 `https://api.bilibili.com/__watchlater_sort__`，不访问网络；设置入口图标沿用「稍后再看」的图标，id 为 2831。
 - 该功能需要新版插件（Loon 3.5.1 (983) 及以上）；旧版 legacy 插件仍只有排序、没有内嵌入口。
@@ -91,7 +93,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 
 脚本只处理返回 JSON（且包含 `data.list`）的响应；若某个网页接口实际返回 HTML 页面则原样放行。
 
-请求脚本另外处理三个本地地址（不发往网络）：设置页 `https://api.bilibili.com/__watchlater_sort__`、设置页内部 API `/__watchlater_sort__/api`，以及「我的」页 `app.bilibili.com/x/v2/account/mine`（及 `%6dine` 变体）。
+请求脚本另外处理三个本地地址（不发往网络）：设置页 `https://api.bilibili.com/__watchlater_sort__`、设置页内部 API `/__watchlater_sort__/api`，以及「我的」页 `app.bilibili.com/x/v2/account/mine`（及 `%6dine` 变体、`/mine/ipad` 与 `/%6dine/ipad` 变体）。
 
 `$argument` 读取插件参数 `sort`（对象、`sort=xxx` 字符串、JSON 字符串或裸排序名均可）；无法识别的排序名回退到「默认」，并在 Loon 日志输出提示。
 
@@ -102,7 +104,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
    `[B站稍后再看排序] 时长↓ (duration:R)，已合并 5 个后续分页共 298 条并整体重排`
    （若后台翻页失败，会看到 `全量拉取失败（…），仅排序当前页 N 条`）
 3. 未改选「默认」等顺序未变化的场景，脚本原样放行，不产生日志。
-4. 我的页入口验证：打开 B 站 App「我的」页，在「更多服务」第一行应看到固定的 `稍后再看设置`；点击应打开本地设置页，当前排序项高亮，点选其它排序后返回我的页刷新；进入稍后再看列表即按新排序显示。移除记录页里点击「加回稍后再看」可把条目加回稍后再看，点击每行的「删除」可单独删除该条记录（不影响稍后再看），点击条目标题或「看视频」可跳转到对应视频。
+4. 我的页入口验证：打开 B 站 App「我的」页（iPhone 与 iPad 均可），在「更多服务」第一行应看到固定的 `稍后再看设置`；点击应打开本地设置页，当前排序项高亮，点选其它排序后返回我的页刷新；进入稍后再看列表即按新排序显示。移除记录页里点击「加回稍后再看」可把条目加回稍后再看，点击每行的「删除」可单独删除该条记录（不影响稍后再看），点击条目标题或「看视频」可跳转到对应视频。
 5. 增强功能日志：自动移除成功时会出现 `自动移除已看：<标题>`；缺少登录态时会出现 `自动移除：缺少登录态，仅从本次列表隐藏 N 条（未从服务器移除）`；设置页操作的结果都会以 JSON 形式回显在页面提示中。
 
 ## 限制与注意
@@ -115,7 +117,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 - 油猴脚本里的「固定（fixed）」依赖网页 DOM 与持久化存储，Loon 层只改接口 JSON、不改界面，因此未迁移；本插件只保留排序功能。
 - 如果刷新列表后日志里始终没有命中记录，请依次确认：插件已启用、MITM 已开启且根证书已信任、该 B 站客户端确实请求了上述接口（非列表接口或其它私有接口不会命中）。
 - 越狱/巨魔等非标准环境未测试；已在真机 iOS Loon 3.5.5 (1037) + B站 App（iPhone）实测：抓包确认 `api.bilibili.com/x/v2/history/toview/v2/list` 的响应被改写，`responseBodyModified=true`，选择「时长↓」后返回列表中 50 条视频的 `duration` 严格降序（30418, 5405, 3383, 3284, …）。
-- 我的页入口依赖插件在请求阶段自己拉取原始 `account/mine` 数据并返回本地响应：如果同一请求被其它插件的 request script 先截获、去广告插件更新了 mine 清理逻辑、或 B 站 App 改变「我的」页接口结构，入口可能需要同步调整；如果原始响应拉取失败会回退为原页面（无入口）。实测 Loon 3.5.5 (1037) + 已启用的「哔哩哔哩去广告」插件下，入口正常显示在「更多服务」首位并可打开设置页。
+- 我的页入口依赖插件在请求阶段自己拉取原始 `account/mine` / `mine/ipad` 数据并返回本地响应：如果同一请求被其它插件的 request script 先截获、去广告插件更新了 mine 清理逻辑、或 B 站 App 改变「我的」页接口结构，入口可能需要同步调整；如果原始响应拉取失败会回退为原页面（无入口）。实测 Loon 3.5.5 (1037) + 已启用的「哔哩哔哩去广告」插件下，iPhone 入口正常显示在「更多服务」首位并可打开设置页；iPad 端保留 `ipad_*` 原结构并在 `ipad_more_sections` 首位注入入口。
 - 自动移除/清除/加回稍后再看/批量添加等会修改 B 站服务器数据的操作依赖从 App 请求头里收集到的登录态（Cookie 中的 `bili_jct` 作为 csrf）；先回 App 打开一次「我的」或「稍后再看」页面即可完成收集。设置页的本地 API 与请求处理使用 Loon 新版 `request` 脚本语法（含 `requires_body=true` 读取 POST body），旧版 legacy 插件不支持这些增强功能，只保留排序。
 - 自动移除与原油猴脚本不同：油猴脚本在「打开稍后再看视频」时移除；Loon 只改写列表响应，因此这里改为「每次加载稍后再看列表时」过滤已看完条目并调用删除接口（需在设置页打开开关）。删除接口失败时条目仍会在本次列表隐藏，并在日志中记录失败原因；部分条目若缺少 `aid` 会改用 `bvid` 调用。
 - 列表加载/批量删除/翻页共用插件的 `timeout=20` 秒；列表很长（接近 20 页 / 2000 条上限）或网络很慢时，可能在超时前无法完成全量拉取或逐条删除，脚本会尽可能返回已处理的结果。
@@ -128,7 +130,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 node tests/sort.test.js
 ```
 
-覆盖：显示名/内部键归一、`$argument` 各种格式解析、URL 匹配、12 种排序结果、缺失字段容错、错误码/非 JSON/未知排序名安全放行、用 `vm` 模拟 Loon 运行时验证改写 body 与单次 `$done` 调用、网页 `/toview/web` 与 App `/toview/v2/list` 分页接口重排并保留分页字段、查询串解析与翻页 URL 构造、首次请求自动拉齐所有分页合并去重后整体排序、翻页失败回退当前页、后续分页/默认排序/非 App 接口不触发翻页、新旧插件文件 URL 正则覆盖 App 接口、候选排序名识别、我的页 `sections_v2` 注入与去广告清理复刻、我的页 response 变体注入、持久化排序优先级、设置页本地 HTML 与写入/重置、我的页 request script 拉取原始响应并本地返回（含失败/非 JSON/报错/无客户端时原样放行）、登录态收集与解析、自动移除已看（含缺登录态只隐藏）、设置 API 的 state/自动移除/模板/历史/移除已看完/清空/手动移除/恢复/单条删除移除记录/导出回退缓存/收藏夹分页/批量添加/缺登录态报错、设置页正则覆盖本地 API 且带 `requires_body`、设置页内嵌脚本语法检查（含固定入口名、移除记录「加回稍后再看」「删除」按钮与视频跳转链接）。共 34 项，全部通过。
+覆盖：显示名/内部键归一、`$argument` 各种格式解析、URL 匹配、12 种排序结果、缺失字段容错、错误码/非 JSON/未知排序名安全放行、用 `vm` 模拟 Loon 运行时验证改写 body 与单次 `$done` 调用、网页 `/toview/web` 与 App `/toview/v2/list` 分页接口重排并保留分页字段、查询串解析与翻页 URL 构造、首次请求自动拉齐所有分页合并去重后整体排序、翻页失败回退当前页、后续分页/默认排序/非 App 接口不触发翻页、新旧插件文件 URL 正则覆盖 App 接口、候选排序名识别、我的页 `sections_v2` 注入与去广告清理复刻、我的页 response 变体注入、持久化排序优先级、设置页本地 HTML 与写入/重置、我的页 request script 拉取原始响应并本地返回（含失败/非 JSON/报错/无客户端时原样放行）、iPad `/mine/ipad` 保留 `ipad_*` 原结构只在 `ipad_more_sections` 首位注入入口、iPad request script 本地响应注入、登录态收集与解析、自动移除已看（含缺登录态只隐藏）、设置 API 的 state/自动移除/模板/历史/移除已看完/清空/手动移除/恢复/单条删除移除记录/导出回退缓存/收藏夹分页/批量添加/缺登录态报错、设置页正则覆盖本地 API 且带 `requires_body`、我的页 request 规则覆盖 iPhone 与 iPad 路径、设置页内嵌脚本语法检查（含固定入口名、移除记录「加回稍后再看」「删除」按钮与视频跳转链接）。共 37 项，全部通过。
 
 ## 参考
 
