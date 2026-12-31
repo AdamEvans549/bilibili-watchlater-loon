@@ -1134,4 +1134,98 @@ test('设置页 HTML: 内嵌脚本语法可解析，包含 5 个功能入口', f
   });
 });
 
+test('iPad 标签栏: 识别 tab/v2 与 iPad UA', function () {
+  assert.strictEqual(api.isTabV2Url('https://app.bilibili.com/x/resource/show/tab/v2?access_key=x'), true);
+  assert.strictEqual(api.isTabV2Url('https://app.bilibili.com/x/resource/show/tab/v2'), true);
+  assert.strictEqual(api.isTabV2Url('https://app.bilibili.com/x/resource/patch/tab/v2?x=1'), false);
+  assert.strictEqual(api.isTabV2Url('https://app.bilibili.com/x/resource/show/tab/v2x'), false);
+  assert.strictEqual(api.isIpadBilibiliRequest({ headers: { 'User-Agent': 'bili-universal/92501100 CFNetwork/1.0 Darwin/27.0.0 os/ipad model/iPad Pro 11-Inch 3G mobi_app/ipad' } }), true);
+  assert.strictEqual(api.isIpadBilibiliRequest({ headers: { 'user-agent': 'bili-universal/92501100 os/ios model/iPhone 18 Pro Max mobi_app/iphone' } }), false);
+  assert.strictEqual(api.isIpadBilibiliRequest({}), false);
+});
+
+test('iPad 标签栏: iPad 请求拉取原始响应并由本地原样响应', function () {
+  var orig = {
+    code: 0, message: '0', ttl: 1,
+    data: {
+      tab: [{ id: 4175, name: '直播' }, { id: 4176, name: '推荐' }, { id: 4177, name: '热门' }, { id: 4178, name: '追番' }, { id: 4179, name: '影视' }],
+      bottom: [{ id: 4180, name: '首页', uri: 'bilibili://main/home/' }, { id: 4181, name: '分区', uri: 'bilibili://pegasus/channel/' }, { id: 4182, name: '动态' }, { id: 4183, name: '我的', uri: 'bilibili://ipad_user_center/' }]
+    }
+  };
+  var calls = [];
+  var doneCalls = [];
+  var http = {
+    get: function (opts, cb) {
+      calls.push(opts);
+      cb(null, { status: 200, headers: { 'Content-Type': 'application/json' } }, JSON.stringify(orig));
+    }
+  };
+  var request = {
+    url: 'https://app.bilibili.com/x/resource/show/tab/v2?access_key=ak',
+    headers: { 'User-Agent': 'bili-universal/92501100 os/ipad model/iPad Pro 11-Inch 3G', 'Cookie': 'SESSDATA=x', 'app-key': 'iphone' }
+  };
+  api.handleTabV2Request(function (v) { doneCalls.push(v); }, http, request);
+  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(calls[0].url, request.url);
+  assert.strictEqual(calls[0].headers['User-Agent'], request.headers['User-Agent']);
+  assert.strictEqual(calls[0].headers['Cookie'], 'SESSDATA=x');
+  assert.ok(!calls[0].headers['host']);
+  assert.strictEqual(doneCalls.length, 1);
+  assert.strictEqual(doneCalls[0].response.status, 200);
+  assert.strictEqual(doneCalls[0].response.headers['Content-Type'], 'application/json; charset=utf-8');
+  var out = JSON.parse(doneCalls[0].response.body);
+  assert.deepStrictEqual(out, orig);
+  assert.strictEqual(out.data.bottom[3].uri, 'bilibili://ipad_user_center/');
+});
+
+test('iPad 标签栏: 非 iPad / 失败 / 异常响应都原样放行', function () {
+  var calls = 0;
+  var http = { get: function (opts, cb) { calls++; cb(null, { status: 200 }, '{"code":0,"data":{}}'); } };
+  var doneCalls = [];
+  api.handleTabV2Request(function (v) { doneCalls.push(v); }, http, {
+    url: 'https://app.bilibili.com/x/resource/show/tab/v2?x=1',
+    headers: { 'user-agent': 'bili-universal/92501100 os/ios model/iPhone 18 Pro Max mobi_app/iphone' }
+  });
+  assert.strictEqual(calls, 0);
+  assert.deepStrictEqual(doneCalls, [{}]);
+
+  var ipadReq = { url: 'https://app.bilibili.com/x/resource/show/tab/v2?x=1', headers: { 'user-agent': 'bili-universal/92501100 os/ipad model/iPad' } };
+  var noCalls = [];
+  api.handleTabV2Request(function (v) { noCalls.push(v); }, { get: function (o, cb) { cb('timeout'); } }, ipadReq);
+  assert.deepStrictEqual(noCalls, [{}]);
+
+  var badJson = [];
+  api.handleTabV2Request(function (v) { badJson.push(v); }, { get: function (o, cb) { cb(null, { status: 200 }, '<html>'); } }, ipadReq);
+  assert.deepStrictEqual(badJson, [{}]);
+
+  var badCode = [];
+  api.handleTabV2Request(function (v) { badCode.push(v); }, { get: function (o, cb) { cb(null, { status: 200 }, '{"code":-400,"message":"x"}'); } }, ipadReq);
+  assert.deepStrictEqual(badCode, [{}]);
+});
+
+test('插件文件: iPad 标签栏 request 规则覆盖 tab/v2，且脚本 URL 带版本号', function () {
+  var lpx = fs.readFileSync(path.join(__dirname, '..', 'BilibiliWatchlaterSort.lpx'), 'utf8');
+  var line = lpx.split(/\r?\n/).filter(function (l) {
+    return l.indexOf('request if ${url} ~=') === 0 && l.indexOf('show\\/tab\\/v2') >= 0;
+  })[0] || '';
+  var m = line.match(/\$\{url\} ~= \/(.+?)\/i then script/);
+  assert.ok(m, '缺少 iPad 标签栏 request 规则');
+  var re = new RegExp(m[1], 'i');
+  assert.ok(re.test('https://app.bilibili.com/x/resource/show/tab/v2?access_key=x'));
+  assert.ok(re.test('https://app.bilibili.com/x/resource/show/tab/v2'));
+  assert.ok(!re.test('https://app.bilibili.com/x/resource/patch/tab/v2?x=1'));
+  assert.ok(line.indexOf('tag="iPad标签栏修复"') >= 0);
+  var scriptLines = lpx.split(/\r?\n/).filter(function (l) {
+    return l.indexOf('#') !== 0 && l.indexOf('then script("') >= 0 && l.indexOf('bilibili-watchlater-sort.js') >= 0;
+  });
+  assert.ok(scriptLines.length >= 4, '应有至少 4 条 script 规则');
+  var urls = [];
+  scriptLines.forEach(function (l) {
+    var um = l.match(/bilibili-watchlater-sort\.js(\?v=[0-9]+)?/);
+    assert.ok(um, 'script 规则缺少脚本 URL');
+    urls.push(um[0]);
+  });
+  urls.forEach(function (u) { assert.ok(u.indexOf('?v=') > 0, '插件脚本 URL 需要带版本号: ' + u); });
+});
+
 console.log('\n全部通过：' + passed + ' 项');
