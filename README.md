@@ -13,7 +13,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 - **管理**：自动移除已看开关（加载列表时把 `progress<0` 的已看完条目过滤掉，并用 App 请求里的登录 Cookie 调用 `toview/del` 从服务器移除；未拿到登录态时只在本机列表隐藏并写日志）、清除已看完（`del {viewed:true}`）、清空稍后再看（`clear`）、勾选单条或批量移除；
 - **导出**：按自定义模板（默认 `https://www.bilibili.com/video/${ITEM.bvid}`，支持 `${ITEM.title}`/`${ITEM.bvid}`/`${ITEM.aid}` 等字段）生成文本或 JSON，并复制到剪贴板；拉取列表失败时回退到上次缓存的完整列表；
 - **批量添加**：选择收藏夹 → 加载视频（关键词筛选）→ 勾选后批量加入稍后再看；
-- **移除记录**：自动移除已看、清除已看完、清空、手动移除的条目会记录在本机（最多 300 条）；每条记录都有「加回稍后再看」按钮（调用 `toview/add` 把该视频加回并移出记录，也可全部加回）、单独的「删除」按钮（只删除这一条移除记录，不影响稍后再看列表），点击标题或「看视频」可通过 `bilibili://video/...` 直接跳到对应的 App 视频页；另支持清空记录。
+- **移除记录**：自动移除已看、清除已看完、清空、设置页手动移除，以及在 B 站 App「稍后再看」里原生手动删除 / 清空的条目都会记录在本机（最多 300 条）；每条记录都有「加回稍后再看」按钮（调用 `toview/add` 把该视频加回并移出记录，也可全部加回）、单独的「删除」按钮（只删除这一条移除记录，不影响稍后再看列表），点击标题或「看视频」可通过 `bilibili://video/...` 直接跳到对应的 App 视频页；另支持清空记录。
 
 ## 文件清单
 
@@ -94,7 +94,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 
 脚本只处理返回 JSON（且包含 `data.list`）的响应；若某个网页接口实际返回 HTML 页面则原样放行。
 
-请求脚本另外处理：设置页 `https://api.bilibili.com/__watchlater_sort__`、设置页内部 API `/__watchlater_sort__/api`（两者本地响应、不发往网络），「我的」页 `app.bilibili.com/x/v2/account/mine`（及 `%6dine` 变体、`/mine/ipad` 与 `/%6dine/ipad` 变体，脚本自行拉取原始响应后本地返回），以及 iPad UA 的标签栏配置接口 `app.bilibili.com/x/resource/show/tab/v2`（脚本拉取原始响应后本地原样返回，iPhone 请求放行）。插件中的脚本 URL 带有 `?v=` 版本参数用于刷新 Loon 脚本缓存。
+请求脚本另外处理：设置页 `https://api.bilibili.com/__watchlater_sort__`、设置页内部 API `/__watchlater_sort__/api`（两者本地响应、不发往网络），「我的」页 `app.bilibili.com/x/v2/account/mine`（及 `%6dine` 变体、`/mine/ipad` 与 `/%6dine/ipad` 变体，脚本自行拉取原始响应后本地返回），iPad UA 的标签栏配置接口 `app.bilibili.com/x/resource/show/tab/v2`（脚本拉取原始响应后本地原样返回，iPhone 请求放行），以及 App 原生删除 / 清空稍后再看请求 `POST /x/v2/history/toview/v2/dels`、`POST /x/v2/history/toview/del`、`POST /x/v2/history/toview/clear`（脚本在放行前读取 `resources` / `aid` / `aid_list` / `viewed` 等参数，用缓存列表补齐标题等信息后写入移除记录并清理缓存；原请求内容不改动）。插件中的脚本 URL 带有 `?v=` 版本参数用于刷新 Loon 脚本缓存（当前 `?v=20270102`）。
 
 `$argument` 读取插件参数 `sort`（对象、`sort=xxx` 字符串、JSON 字符串或裸排序名均可）；无法识别的排序名回退到「默认」，并在 Loon 日志输出提示。
 
@@ -106,7 +106,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
    （若后台翻页失败，会看到 `全量拉取失败（…），仅排序当前页 N 条`）
 3. 未改选「默认」等顺序未变化的场景，脚本原样放行，不产生日志。
 4. 我的页入口验证：打开 B 站 App「我的」页（iPhone 与 iPad 均可），在「更多服务」第一行应看到固定的 `稍后再看设置`；点击应打开本地设置页，当前排序项高亮，点选其它排序后返回我的页刷新；进入稍后再看列表即按新排序显示。移除记录页里点击「加回稍后再看」可把条目加回稍后再看，点击每行的「删除」可单独删除该条记录（不影响稍后再看），点击条目标题或「看视频」可跳转到对应视频。
-5. 增强功能日志：自动移除成功时会出现 `自动移除已看：<标题>`；缺少登录态时会出现 `自动移除：缺少登录态，仅从本次列表隐藏 N 条（未从服务器移除）`；设置页操作的结果都会以 JSON 形式回显在页面提示中。
+5. 增强功能日志：自动移除成功时会出现 `自动移除已看：<标题>`；缺少登录态时会出现 `自动移除：缺少登录态，仅从本次列表隐藏 N 条（未从服务器移除）`；设置页操作的结果都会以 JSON 形式回显在页面提示中；在 App 稍后再看里手动删除 / 清空后，日志会出现 `已记录手动移除 N 条（来自 App 原生删除请求）`，并可在设置页「移除记录」里看到对应条目（`aid` 不在缓存列表时记录为 `视频 <aid>`）。
 
 ## 限制与注意
 
@@ -131,7 +131,7 @@ GitHub 仓库：<https://github.com/AdamEvans549/bilibili-watchlater-loon>
 node tests/sort.test.js
 ```
 
-覆盖：显示名/内部键归一、`$argument` 各种格式解析、URL 匹配、12 种排序结果、缺失字段容错、错误码/非 JSON/未知排序名安全放行、用 `vm` 模拟 Loon 运行时验证改写 body 与单次 `$done` 调用、网页 `/toview/web` 与 App `/toview/v2/list` 分页接口重排并保留分页字段、查询串解析与翻页 URL 构造、首次请求自动拉齐所有分页合并去重后整体排序、翻页失败回退当前页、后续分页/默认排序/非 App 接口不触发翻页、新旧插件文件 URL 正则覆盖 App 接口、候选排序名识别、我的页 `sections_v2` 注入与去广告清理复刻、我的页 response 变体注入、持久化排序优先级、设置页本地 HTML 与写入/重置、我的页 request script 拉取原始响应并本地返回（含失败/非 JSON/报错/无客户端时原样放行）、iPad `/mine/ipad` 保留 `ipad_*` 原结构只在 `ipad_more_sections` 首位注入入口、iPad request script 本地响应注入、iPad 标签栏 `tab/v2` 识别与 iPad UA 判定、iPad 请求拉取原始标签栏并本地原样响应、非 iPad/拉取失败/非 JSON/code≠0 时放行、iPad 标签栏 request 规则与脚本 URL 版本号、登录态收集与解析、自动移除已看（含缺登录态只隐藏）、设置 API 的 state/自动移除/模板/历史/移除已看完/清空/手动移除/恢复/单条删除移除记录/导出回退缓存/收藏夹分页/批量添加/缺登录态报错、设置页正则覆盖本地 API 且带 `requires_body`、我的页 request 规则覆盖 iPhone 与 iPad 路径、设置页内嵌脚本语法检查（含固定入口名、移除记录「加回稍后再看」「删除」按钮与视频跳转链接）。共 41 项，全部通过。
+覆盖：显示名/内部键归一、`$argument` 各种格式解析、URL 匹配、12 种排序结果、缺失字段容错、错误码/非 JSON/未知排序名安全放行、用 `vm` 模拟 Loon 运行时验证改写 body 与单次 `$done` 调用、网页 `/toview/web` 与 App `/toview/v2/list` 分页接口重排并保留分页字段、查询串解析与翻页 URL 构造、首次请求自动拉齐所有分页合并去重后整体排序、翻页失败回退当前页、后续分页/默认排序/非 App 接口不触发翻页、新旧插件文件 URL 正则覆盖 App 接口、候选排序名识别、我的页 `sections_v2` 注入与去广告清理复刻、我的页 response 变体注入、持久化排序优先级、设置页本地 HTML 与写入/重置、我的页 request script 拉取原始响应并本地返回（含失败/非 JSON/报错/无客户端时原样放行）、iPad `/mine/ipad` 保留 `ipad_*` 原结构只在 `ipad_more_sections` 首位注入入口、iPad request script 本地响应注入、iPad 标签栏 `tab/v2` 识别与 iPad UA 判定、iPad 请求拉取原始标签栏并本地原样响应、非 iPad/拉取失败/非 JSON/code≠0 时放行、iPad 标签栏 request 规则与脚本 URL 版本号、登录态收集与解析、自动移除已看（含缺登录态只隐藏）、设置 API 的 state/自动移除/模板/历史/移除已看完/清空/手动移除/恢复/单条删除移除记录/导出回退缓存/收藏夹分页/批量添加/缺登录态报错、设置页正则覆盖本地 API 且带 `requires_body`、我的页 request 规则覆盖 iPhone 与 iPad 路径、设置页内嵌脚本语法检查（含固定入口名、移除记录「加回稍后再看」「删除」按钮与视频跳转链接）、App 原生手动删除 `v2/dels` 请求写入移除记录（`resources` / `aid` 参数、缓存补齐标题、清理缓存、放行原请求）、缓存无 aid 时的最小条目、旧版 `del` 的 `viewed=true` 只记录已看完、`clear` 接口记录手动清空并清空缓存、原生删除/清空 request 规则与脚本 URL 版本号。共 46 项，全部通过。
 
 ## 参考
 

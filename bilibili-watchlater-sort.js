@@ -109,6 +109,12 @@
   // 其中“我的”指向 bilibili://ipad_user_center/）；部分去广告插件用手机版固定标签结构
   // 覆盖它，会把 iPad 底栏（分区/我的）改坏，导致“我的”入口消失。
   var TAB_V2_URL_RE = /^https?:\/\/app\.bilibili\.com\/x\/resource\/show\/tab\/v2(?:\?.*)?$/i;
+  // 原生 App 手动删除 / 清空稍后再看的接口：
+  //   新版 App 删除单条：POST /x/v2/history/toview/v2/dels（body: resources=<aid>）
+  //   旧版 App 删除 / 移除已看完：POST /x/v2/history/toview/del（body: aid=... 或 viewed=true）
+  //   清空：POST /x/v2/history/toview/clear
+  var TOVIEW_DELS_RE = /^https?:\/\/api\.bilibili\.com\/x\/v2\/history\/toview\/(?:v2\/)?dels?(?:\?.*)?$/i;
+  var TOVIEW_CLEAR_RE = /^https?:\/\/api\.bilibili\.com\/x\/v2\/history\/toview\/clear(?:\?.*)?$/i;
   var ENTRY_ITEM_ID = 2831;
   var SORT_ORDER = ['serial', 'serial:R', 'duration', 'duration:R', 'pubtime', 'pubtime:R',
     'progress', 'progress:R', 'uploader', 'uploader:R', 'vTitle', 'vTitle:R'];
@@ -702,6 +708,69 @@
 
   function isTabV2Url(url) {
     return typeof url === 'string' && TAB_V2_URL_RE.test(url);
+  }
+
+  function isToviewDeleteUrl(url) {
+    return typeof url === 'string' && TOVIEW_DELS_RE.test(url);
+  }
+
+  function isToviewClearUrl(url) {
+    return typeof url === 'string' && TOVIEW_CLEAR_RE.test(url);
+  }
+
+  function isToviewWriteUrl(url) {
+    return isToviewDeleteUrl(url) || isToviewClearUrl(url);
+  }
+
+  function parseFormBody(text) {
+    var out = {};
+    if (typeof text !== 'string' || !text) return out;
+    var parts = text.split('&');
+    for (var i = 0; i < parts.length; i++) {
+      if (!parts[i]) continue;
+      var eq = parts[i].indexOf('=');
+      var k = eq < 0 ? parts[i] : parts[i].slice(0, eq);
+      var v = eq < 0 ? '' : parts[i].slice(eq + 1);
+      try {
+        k = decodeURIComponent(k.replace(/\+/g, ' '));
+        v = decodeURIComponent(v.replace(/\+/g, ' '));
+      } catch (e) {}
+      out[k] = v;
+    }
+    return out;
+  }
+
+  function parseRequestParams(body) {
+    if (body && typeof body === 'object') return body;
+    if (typeof body !== 'string' || !body) return {};
+    var trimmed = body.replace(/^\s+|\s+$/g, '');
+    if (trimmed.charAt(0) === '{') {
+      var json = parseJsonSafe(trimmed);
+      if (json && typeof json === 'object') return json;
+    }
+    return parseFormBody(trimmed);
+  }
+
+  function collectDeleteAids(params) {
+    var ids = [];
+    function push(v) {
+      if (v === undefined || v === null || v === '') return;
+      if (Array.isArray(v)) {
+        for (var i = 0; i < v.length; i++) push(v[i]);
+        return;
+      }
+      var parts = String(v).split(',');
+      for (var j = 0; j < parts.length; j++) {
+        var p = parts[j].replace(/^\s+|\s+$/g, '');
+        if (p && ids.indexOf(p) < 0) ids.push(p);
+      }
+    }
+    push(params.resources);
+    push(params.aid);
+    push(params.aids);
+    push(params.avid);
+    push(params.aid_list);
+    return ids;
   }
 
   /** 请求是否来自 iPad 版 B 站（App 的 UA 里带 model/iPad，兼容旧版带 iPad 的写法） */
@@ -1664,6 +1733,51 @@
     }
   }
 
+  /**
+   * 原生 App 手动删除 / 清空稍后再看时，request 脚本在放行前把被删条目写入「移除记录」。
+   * 原请求继续照常发给 B 站，不修改请求内容；记录用缓存里的完整列表补齐标题、UP 主等信息。
+   */
+  function handleToviewDeleteRequest(done, request) {
+    var req = request || (typeof $request !== 'undefined' ? $request : null);
+    if (!req || typeof req.url !== 'string' || !isToviewWriteUrl(req.url)) { done({}); return; }
+    try {
+      var params = parseRequestParams(req.body);
+      var clear = isToviewClearUrl(req.url);
+      var aids = clear ? [] : collectDeleteAids(params);
+      var viewed = String(params.viewed) === 'true';
+      var cached = loadCacheItems();
+      var removed = [];
+      var i;
+      if (clear) {
+        removed = cached.slice();
+      } else if (!aids.length && viewed) {
+        for (i = 0; i < cached.length; i++) if (isWatchedItem(cached[i])) removed.push(cached[i]);
+      } else if (aids.length) {
+        var byAid = {};
+        for (i = 0; i < cached.length; i++) {
+          if (cached[i] && cached[i].aid !== undefined && cached[i].aid !== null) byAid[String(cached[i].aid)] = cached[i];
+        }
+        for (i = 0; i < aids.length; i++) {
+          removed.push(byAid[aids[i]] || { aid: aids[i], title: '视频 ' + aids[i] });
+        }
+      }
+      if (removed.length) {
+        var reason = clear ? '手动清空' : (viewed && !aids.length ? '移除已看完' : '手动移除');
+        var sums = removed.map(toSummary);
+        recordHistory(sums, reason);
+        var keys = [];
+        for (i = 0; i < sums.length; i++) keys.push(itemKey(sums[i]));
+        cacheRemoveKeys(keys);
+        console.log(LOG_PREFIX + '已记录' + reason + ' ' + sums.length + ' 条（来自 App 原生删除请求）');
+      } else {
+        console.log(LOG_PREFIX + '收到 App 原生删除请求，但缓存列表中没有匹配的条目，可能缓存过期');
+      }
+    } catch (e) {
+      console.log(LOG_PREFIX + '记录 App 原生删除异常: ' + String(e && e.message ? e.message : e));
+    }
+    done({});
+  }
+
   function parseQuery(url) {
     var q = {};
     if (typeof url !== 'string') return q;
@@ -2017,6 +2131,14 @@
       resolveSortType: resolveSortType,
       isMineUrl: isMineUrl,
       isTabV2Url: isTabV2Url,
+      TOVIEW_DELS_RE: TOVIEW_DELS_RE,
+      TOVIEW_CLEAR_RE: TOVIEW_CLEAR_RE,
+      isToviewDeleteUrl: isToviewDeleteUrl,
+      isToviewClearUrl: isToviewClearUrl,
+      isToviewWriteUrl: isToviewWriteUrl,
+      parseFormBody: parseFormBody,
+      parseRequestParams: parseRequestParams,
+      collectDeleteAids: collectDeleteAids,
       isIpadBilibiliRequest: isIpadBilibiliRequest,
       isSettingsUrl: isSettingsUrl,
       buildEntryTitle: buildEntryTitle,
@@ -2027,6 +2149,7 @@
       handleSettingsRequest: handleSettingsRequest,
       handleMineRequest: handleMineRequest,
       handleTabV2Request: handleTabV2Request,
+      handleToviewDeleteRequest: handleToviewDeleteRequest,
       SETTINGS_API_URI: SETTINGS_API_URI,
       SETTINGS_API_URL_RE: SETTINGS_API_URL_RE,
       isSettingsApiUrl: isSettingsApiUrl,
@@ -2077,7 +2200,10 @@
       if (typeof $response === 'undefined' && typeof $request !== 'undefined' && typeof $request.url === 'string') {
         var loonRequestArg = (typeof $argument !== 'undefined') ? $argument : null;
         var loonHttpClient = (typeof $httpClient !== 'undefined') ? $httpClient : null;
-        if (isSettingsUrl($request.url) || isSettingsApiUrl($request.url)) {
+        if (isToviewWriteUrl($request.url)) {
+          // App 原生手动删除 / 清空稍后再看：先把被删条目记入移除记录，再放行原请求
+          handleToviewDeleteRequest(loonFinish, $request);
+        } else if (isSettingsUrl($request.url) || isSettingsApiUrl($request.url)) {
           // 设置页：request 阶段本地响应，不访问网络
           handleSettingsRequest(loonFinish, loonRequestArg, loonHttpClient, $request);
         } else if (isMineUrl($request.url)) {
