@@ -1228,4 +1228,117 @@ test('插件文件: iPad 标签栏 request 规则覆盖 tab/v2，且脚本 URL �
   urls.forEach(function (u) { assert.ok(u.indexOf('?v=') > 0, '插件脚本 URL 需要带版本号: ' + u); });
 });
 
+test('原生手动删除: URL 识别、表单解析与 aid 提取', function () {
+  assert.strictEqual(api.isToviewDeleteUrl('https://api.bilibili.com/x/v2/history/toview/v2/dels?access_key=x'), true);
+  assert.strictEqual(api.isToviewDeleteUrl('https://api.bilibili.com/x/v2/history/toview/del?x=1'), true);
+  assert.strictEqual(api.isToviewDeleteUrl('https://api.bilibili.com/x/v2/history/toview/dels'), true);
+  assert.strictEqual(api.isToviewDeleteUrl('https://api.bilibili.com/x/v2/history/toview/v2/list?x=1'), false);
+  assert.strictEqual(api.isToviewDeleteUrl('https://api.bilibili.com/x/v2/history/toview/add'), false);
+  assert.strictEqual(api.isToviewClearUrl('https://api.bilibili.com/x/v2/history/toview/clear?access_key=x'), true);
+  assert.strictEqual(api.isToviewClearUrl('https://api.bilibili.com/x/v2/history/toview/clearx'), false);
+  assert.deepStrictEqual(api.parseFormBody('resources=114563051757530%2C114782682223162&viewed=true&csrf=abc'),
+    { resources: '114563051757530,114782682223162', viewed: 'true', csrf: 'abc' });
+  assert.deepStrictEqual(api.collectDeleteAids({ resources: '1,2' }), ['1', '2']);
+  assert.deepStrictEqual(api.collectDeleteAids({ aid: 3, aids: ['4', '5'], viewed: 'true' }), ['3', '4', '5']);
+  assert.deepStrictEqual(api.collectDeleteAids(api.parseRequestParams('{"aid":7}')), ['7']);
+  assert.deepStrictEqual(api.collectDeleteAids({}), []);
+});
+
+test('原生手动删除: App 的 v2/dels 请求写入移除记录并清理缓存，同时放行原请求', function () {
+  var cacheItems = [
+    { aid: 114563051757530, bvid: 'BV1Y9jhzvEFD', title: '这个完全胡来的游戏居然能做到第4部？', ownerName: '黑椒墨鱼', duration: 261, progress: -1, pubdate: 1748145900, videos: 1 },
+    { aid: 114782682223162, bvid: 'BV1Hx3xzDEct', title: '这游戏玩多了真的会做噩梦！', ownerName: '黑椒墨鱼', duration: 285, progress: 0, pubdate: 1751538600, videos: 1 }
+  ];
+  var store = makeMockStore({});
+  store.data[api.CACHE_KEY] = JSON.stringify({ at: 1, items: cacheItems });
+  var result = runLoonRequest('https://api.bilibili.com/x/v2/history/toview/v2/dels?access_key=x', { sort: '时长↓' },
+    { method: 'POST', body: 'resources=114782682223162', store: store });
+  assertDoneEmpty(result.doneCalls);
+  var hist = JSON.parse(store.data[api.HISTORY_KEY]);
+  assert.strictEqual(hist.length, 1);
+  assert.strictEqual(hist[0].key, 'bvid:BV1Hx3xzDEct');
+  assert.strictEqual(hist[0].aid, 114782682223162);
+  assert.strictEqual(hist[0].title, '这游戏玩多了真的会做噩梦！');
+  assert.strictEqual(hist[0].ownerName, '黑椒墨鱼');
+  assert.strictEqual(hist[0].reason, '手动移除');
+  assert.ok(hist[0].removedAt > 0);
+  var restCache = JSON.parse(store.data[api.CACHE_KEY]).items;
+  assert.strictEqual(restCache.length, 1);
+  assert.strictEqual(restCache[0].bvid, 'BV1Y9jhzvEFD');
+  assert.ok(result.logs.join(' ').indexOf('手动移除') >= 0);
+});
+
+test('原生手动删除: 缓存里没有的 aid 也记录最小条目；旧版 del 的 viewed=true 只记已看完', function () {
+  var store = makeMockStore({});
+  store.data[api.CACHE_KEY] = JSON.stringify({ at: 1, items: [
+    { aid: 11, bvid: 'BV11', title: '已看完的视频', ownerName: 'UP1', duration: 100, progress: -1, pubdate: 1, videos: 1 },
+    { aid: 22, bvid: 'BV22', title: '没看完的视频', ownerName: 'UP2', duration: 200, progress: 5, pubdate: 2, videos: 1 }
+  ] });
+  var r1 = runLoonRequest('https://api.bilibili.com/x/v2/history/toview/v2/dels?x=1', null,
+    { method: 'POST', body: 'resources=999', store: store });
+  assertDoneEmpty(r1.doneCalls);
+  var h1 = JSON.parse(store.data[api.HISTORY_KEY]);
+  assert.strictEqual(h1.length, 1);
+  assert.strictEqual(h1[0].key, 'aid:999');
+  assert.strictEqual(h1[0].title, '视频 999');
+  assert.strictEqual(h1[0].reason, '手动移除');
+
+  var st2 = makeMockStore({});
+  st2.data[api.CACHE_KEY] = JSON.stringify({ at: 1, items: [
+    { aid: 11, bvid: 'BV11', title: '已看完的视频', ownerName: 'UP1', duration: 100, progress: -1, pubdate: 1, videos: 1 },
+    { aid: 22, bvid: 'BV22', title: '没看完的视频', ownerName: 'UP2', duration: 200, progress: 5, pubdate: 2, videos: 1 }
+  ] });
+  var r2 = runLoonRequest('https://api.bilibili.com/x/v2/history/toview/del?x=1', null,
+    { method: 'POST', body: 'csrf=abc&viewed=true', store: st2 });
+  assertDoneEmpty(r2.doneCalls);
+  var h2 = JSON.parse(st2.data[api.HISTORY_KEY]);
+  assert.strictEqual(h2.length, 1);
+  assert.strictEqual(h2[0].bvid, 'BV11');
+  assert.strictEqual(h2[0].reason, '移除已看完');
+  var c2 = JSON.parse(st2.data[api.CACHE_KEY]).items;
+  assert.strictEqual(c2.length, 1);
+  assert.strictEqual(c2[0].bvid, 'BV22');
+});
+
+test('原生手动删除: clear 接口记录手动清空并清空缓存', function () {
+  var store = makeMockStore({});
+  store.data[api.CACHE_KEY] = JSON.stringify({ at: 1, items: [
+    { aid: 1, bvid: 'BV1', title: 'A', ownerName: 'U1', duration: 10, progress: 1, pubdate: 10, videos: 1 },
+    { aid: 2, bvid: 'BV2', title: 'B', ownerName: 'U2', duration: 20, progress: 2, pubdate: 20, videos: 1 }
+  ] });
+  var r = runLoonRequest('https://api.bilibili.com/x/v2/history/toview/clear?access_key=x', null,
+    { method: 'POST', body: 'csrf=abc', store: store });
+  assertDoneEmpty(r.doneCalls);
+  var hist = JSON.parse(store.data[api.HISTORY_KEY]);
+  assert.strictEqual(hist.length, 2);
+  assert.strictEqual(hist[0].reason, '手动清空');
+  assert.strictEqual(hist[1].reason, '手动清空');
+  assert.deepStrictEqual(JSON.parse(store.data[api.CACHE_KEY]).items, []);
+});
+
+test('插件文件: 原生删除 / 清空 request 规则齐全，全部脚本 URL 已升级版本号', function () {
+  var lpx = fs.readFileSync(path.join(__dirname, '..', 'BilibiliWatchlaterSort.lpx'), 'utf8');
+  var delLine = lpx.split(/\r?\n/).filter(function (l) {
+    return l.indexOf('request if ${url} ~=') === 0 && l.indexOf('dels?') >= 0;
+  })[0] || '';
+  var m = delLine.match(/\$\{url\} ~= \/(.+?)\/i then script/);
+  assert.ok(m, '缺少手动删除 request 规则');
+  var re = new RegExp(m[1], 'i');
+  assert.ok(re.test('https://api.bilibili.com/x/v2/history/toview/v2/dels?access_key=x'));
+  assert.ok(re.test('https://api.bilibili.com/x/v2/history/toview/del?access_key=x'));
+  assert.ok(!re.test('https://api.bilibili.com/x/v2/history/toview/v2/list?access_key=x'));
+  assert.ok(delLine.indexOf('requires_body=true') >= 0);
+  assert.ok(delLine.indexOf('tag="记录手动删除"') >= 0);
+  var clearLine = lpx.split(/\r?\n/).filter(function (l) {
+    return l.indexOf('request if ${url} ~=') === 0 && l.indexOf('toview\\/clear') >= 0;
+  })[0] || '';
+  assert.ok(clearLine.indexOf('tag="记录手动清空"') >= 0);
+  assert.ok(clearLine.indexOf('requires_body=true') >= 0);
+  var urls = lpx.split(/\r?\n/).filter(function (l) {
+    return l.indexOf('#') !== 0 && l.indexOf('then script("') >= 0;
+  }).map(function (l) { return l.match(/bilibili-watchlater-sort\.js\?v=([0-9]+)/)[0]; });
+  assert.ok(urls.length >= 6);
+  urls.forEach(function (u) { assert.strictEqual(u, 'bilibili-watchlater-sort.js?v=20270102'); });
+});
+
 console.log('\n全部通过：' + passed + ' 项');
